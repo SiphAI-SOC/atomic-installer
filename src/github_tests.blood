@@ -1,0 +1,68 @@
+namespace atomic_installer.github
+
+test "release url formats latest and tagged" {
+    assert release_url(.None) == LATEST_URL
+    assert release_url(.Some("7.6.4")) == "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/v7.6.4"
+    assert release_url(.Some("v7.6.4")) == "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/v7.6.4"
+}
+
+test "parses release json" {
+    let body = r#"{"tag_name":"v7.6.4","assets":[{"name":"powershell-7.6.4-osx-arm64.tar.gz","browser_download_url":"https://x/powershell-7.6.4-osx-arm64.tar.gz"},{"name":"hashes.sha256","browser_download_url":"https://x/hashes.sha256"}]}"#
+    let release = parse_release_json(body)?
+    assert release.tag == "v7.6.4"
+    assert release.version == "7.6.4"
+    assert release.assets.len() == 2
+    assert release.assets[0].url == "https://x/powershell-7.6.4-osx-arm64.tar.gz"
+}
+
+test "find asset requires exact name match" {
+    let assets: Vec<Asset> = [
+        Asset { name: "powershell-7.6.4-linux-musl-x64.tar.gz", url: "u1" },
+        Asset { name: "powershell-7.6.4-linux-x64.tar.gz", url: "u2" },
+    ]
+    let found = find_asset(assets, "powershell-7.6.4-linux-x64.tar.gz")
+    let .Some(a) = found else {
+        assert false
+        return
+    }
+    assert a.url == "u2"
+    assert find_asset(assets, "powershell-7.6.4-linux-arm64.tar.gz").is_none()
+}
+
+test "parses utf8 hashes" {
+    let raw = std.bytes.of_str("abc123  powershell-7.6.4-linux-x64.tar.gz\ndef456 *powershell-7.6.4-osx-arm64.tar.gz\n")
+    let map = parse_hashes(raw.view_of())?
+    assert map.get("powershell-7.6.4-linux-x64.tar.gz")? == "abc123"
+    assert map.get("powershell-7.6.4-osx-arm64.tar.gz")? == "def456"
+}
+
+test "parses utf8 bom hashes" {
+    let raw: Vec<u8> = [0xEF, 0xBB, 0xBF]
+    for b in std.bytes.of_str("abc123  powershell-7.6.4-linux-x64.tar.gz\n") {
+        raw.push(b)
+    }
+    let map = parse_hashes(raw.view_of())?
+    assert map.get("powershell-7.6.4-linux-x64.tar.gz")? == "abc123"
+}
+
+test "parses utf16le hashes like powershell ships" {
+    let text = "9d82ce  *powershell-7.6.4-osx-arm64.tar.gz\n"
+    let bytes: Vec<u8> = [0xFF, 0xFE]
+    for i in 0..text.len() {
+        bytes.push(text.byte(i))
+        bytes.push(0)
+    }
+    let map = parse_hashes(bytes.view_of())?
+    assert map.get("powershell-7.6.4-osx-arm64.tar.gz")? == "9d82ce"
+}
+
+test "parses utf16be hashes" {
+    let text = "9d82ce  *powershell-7.6.4-osx-arm64.tar.gz\n"
+    let bytes: Vec<u8> = [0xFE, 0xFF]
+    for i in 0..text.len() {
+        bytes.push(0)
+        bytes.push(text.byte(i))
+    }
+    let map = parse_hashes(bytes.view_of())?
+    assert map.get("powershell-7.6.4-osx-arm64.tar.gz")? == "9d82ce"
+}

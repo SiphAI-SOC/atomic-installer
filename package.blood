@@ -6,12 +6,12 @@ Package {
     src: "src"
     deps: [
         Dep { name: "tar", source: .Blood }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
     ]
     grants: [
-        Grant { via: ["http.tls", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
-        Grant { via: ["http.tls", "http", "schedule"], source: .Blood, caps: [.Clock] }
-        Grant { via: ["http.tls", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http", "schedule"], source: .Blood, caps: [.Clock] }
         Grant { via: ["http.tls", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
     ]
 }
