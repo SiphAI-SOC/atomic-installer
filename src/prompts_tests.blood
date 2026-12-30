@@ -1,0 +1,110 @@
+namespace atomic_installer.prompts
+
+test "menu state wraps at top" {
+    let .Some(s) = MenuState.new_at(3, .Some(0)) else {
+        assert false
+        return
+    }
+    s.move_up()
+    assert s.cursor == 2
+}
+
+test "menu state wraps at bottom" {
+    let .Some(s) = MenuState.new_at(3, .Some(2)) else {
+        assert false
+        return
+    }
+    s.move_down()
+    assert s.cursor == 0
+}
+
+test "default is used when in range" {
+    let .Some(s) = MenuState.new_at(2, .Some(1)) else {
+        assert false
+        return
+    }
+    assert s.cursor == 1
+}
+
+test "out of range default falls back to zero" {
+    let .Some(s) = MenuState.new_at(2, .Some(9)) else {
+        assert false
+        return
+    }
+    assert s.cursor == 0
+}
+
+test "jump ignores out of bounds" {
+    let .Some(s) = MenuState.new_at(3, .Some(0)) else {
+        assert false
+        return
+    }
+    s.jump(5)
+    assert s.cursor == 0
+    s.jump(2)
+    assert s.cursor == 2
+}
+
+test "classify maps keys" {
+    assert classify_key(.Up) == .Some(.Up)
+    assert classify_key(.Down) == .Some(.Down)
+    assert classify_key(.Enter) == .Some(.Confirm)
+    assert classify_key(.CtrlC) == .Some(.Abort)
+    assert classify_key(.Digit { digit: 50 }) == .Some(.Jump { index: 1 })
+    assert classify_key(.Digit { digit: 48 }) == .None
+    assert classify_key(.Other) == .None
+}
+
+test "parse raw key maps escape sequences and controls" {
+    let up: [u8; 3] = [0x1B, 0x5B, 0x41]
+    let down: [u8; 3] = [0x1B, 0x5B, 0x42]
+    let enter: [u8; 1] = [0x0D]
+    let ctrl_c: [u8; 1] = [0x03]
+    let two: [u8; 1] = [50]
+    assert parse_raw_key(up) == .Up
+    assert parse_raw_key(down) == .Down
+    assert parse_raw_key(enter) == .Enter
+    assert parse_raw_key(ctrl_c) == .CtrlC
+    assert parse_raw_key(two) == .Digit { digit: 50 }
+}
+
+test "apply moves confirms and aborts" {
+    let .Some(s) = MenuState.new_at(2, .None) else {
+        assert false
+        return
+    }
+    assert apply(mut s, .Down) == .Move
+    assert s.cursor == 1
+    assert apply(mut s, .Confirm) == .Confirm
+    assert apply(mut s, .Abort) == .Abort
+}
+
+test "resolve platform explicit flags win over auto" {
+    provide { std.sys.Env.Empty, std.sys.Stdio.Capture, std.sys.Tty.Live } {
+        let args = atomic_installer.cli.Args.default()
+        args.os = .Some(.Linux)
+        args.arch = .Some(.Arm)
+        args.bit = .Some(.Bit32)
+        args.auto = true
+        let p = resolve_platform(args, true)?
+        assert p.os == .Linux
+        assert p.arch == .Arm
+        assert p.bit == .Bit32
+    }
+}
+
+test "confirmation accepts yes variants" {
+    assert parse_confirmation("y")
+    assert parse_confirmation("yes")
+    assert parse_confirmation("Y")
+    assert parse_confirmation("YES")
+    assert parse_confirmation(" Yes ")
+}
+
+test "confirmation rejects everything else" {
+    assert !parse_confirmation("n")
+    assert !parse_confirmation("no")
+    assert !parse_confirmation("")
+    assert !parse_confirmation(" ")
+    assert !parse_confirmation("maybe")
+}

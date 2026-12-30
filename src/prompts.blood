@@ -1,0 +1,421 @@
+namespace atomic_installer.prompts
+
+pub struct PromptError {
+    pub message: str
+}
+
+@derive(Copy, Eq)
+pub enum MenuOutcome {
+    Move,
+    Confirm,
+    Abort,
+}
+
+@derive(Copy, Eq)
+pub enum MenuAction {
+    Up,
+    Down,
+    Confirm,
+    Abort,
+    Jump { index: u64 },
+}
+
+@derive(Copy, Eq)
+pub enum KeyInput {
+    Up,
+    Down,
+    Enter,
+    CtrlC,
+    Digit { digit: u8 },
+    Other,
+}
+
+pub struct MenuState {
+    pub cursor: u64
+    pub len: u64
+}
+
+pub struct MenuOption {
+    pub label: str
+    pub desc: str
+}
+
+pub const HINT: str = "(up/down to move, Enter to select)"
+
+pub fn MenuState.new_at(len: u64, default: Option<u64>) -> Option<MenuState> {
+    if len == 0 {
+        return .None
+    }
+    let cursor: u64 = match default {
+        .Some(i) => if i < len { i } else { 0 },
+        .None => 0,
+    }
+    .Some(MenuState { cursor, len })
+}
+
+pub fn MenuState.move_up(mut s: MenuState) {
+    s.cursor = if s.cursor == 0 {
+        s.len - 1
+    } else {
+        s.cursor - 1
+    }
+}
+
+pub fn MenuState.move_down(mut s: MenuState) {
+    s.cursor = (s.cursor + 1) % s.len
+}
+
+pub fn MenuState.jump(mut s: MenuState, index: u64) {
+    if index < s.len {
+        s.cursor = index
+    }
+}
+
+pub fn classify_key(key: KeyInput) -> Option<MenuAction> {
+    match key {
+        .Up => .Some(.Up),
+        .Down => .Some(.Down),
+        .Enter => .Some(.Confirm),
+        .CtrlC => .Some(.Abort),
+        .Digit { digit } => {
+            if digit >= 49 && digit <= 57 {
+                .Some(.Jump { index: (digit - 49).to_u64() })
+            } else {
+                .None
+            }
+        },
+        .Other => .None,
+    }
+}
+
+pub fn parse_raw_key(bytes: [u8]) -> KeyInput {
+    if bytes.is_empty() {
+        return .Other
+    }
+    if bytes.len() >= 3 && bytes[0] == 0x1B && bytes[1] == 0x5B {
+        if bytes[2] == 0x41 {
+            return .Up
+        }
+        if bytes[2] == 0x42 {
+            return .Down
+        }
+        return .Other
+    }
+    let b = bytes[0]
+    if b == 0x0D || b == 0x0A {
+        .Enter
+    } else if b == 0x03 {
+        .CtrlC
+    } else if b >= 49 && b <= 57 {
+        .Digit { digit: b }
+    } else {
+        .Other
+    }
+}
+
+pub fn apply(mut state: MenuState, action: MenuAction) -> MenuOutcome {
+    match action {
+        .Up => {
+            state.move_up()
+            .Move
+        },
+        .Down => {
+            state.move_down()
+            .Move
+        },
+        .Jump { index } => {
+            state.jump(index)
+            .Move
+        },
+        .Confirm => .Confirm,
+        .Abort => .Abort,
+    }
+}
+
+pub fn parse_confirmation(input: str) -> bool {
+    let norm = std.text.ascii_lower_str(input.trim())
+    norm == "y" || norm == "yes"
+}
+
+priv fn read_line(prompt: str) -> str needs { std.sys.Stdio } fails { PromptError } {
+    std.sys.Stdio.write_out(prompt) catch {
+        std.sys.IoError { kind, .. } => fail PromptError {
+            message: "failed to write prompt: ${kind.message()}"
+        }
+    }
+    let buf = std.bytes.Bytes.new()
+    while true {
+        let n = std.sys.Stdio.read_in_max(mut buf, 1) catch {
+            std.sys.IoError { kind, .. } => fail PromptError {
+                message: "failed to read stdin: ${kind.message()}"
+            }
+        }
+        if n == 0 {
+            if buf.is_empty() {
+                fail PromptError { message: "stdin closed; aborting" }
+            }
+            break
+        }
+        let v = buf.view_of()
+        if v[v.len() - 1] == 10 {
+            break
+        }
+    }
+    let s = buf.to_str() catch {
+        Malformed { .. } => fail PromptError { message: "invalid UTF-8 on stdin" }
+    }
+    s.trim().clone()
+}
+
+pub fn confirm(prompt: str) -> bool needs { std.sys.Stdio } fails { PromptError } {
+    parse_confirmation(read_line(prompt)?)
+}
+
+priv fn pad_label(label: str, width: u64) -> str {
+    let out = label.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+priv fn arrow_menu(
+    question: str,
+    options: Vec<MenuOption>,
+    mut state: MenuState,
+) -> u64 needs { std.sys.Stdio, std.sys.Tty } fails { PromptError } {
+    let fd = std.os.from_raw(0)
+    let mode_res = try std.sys.Tty.raw_mode(fd)
+    let .Ok(orig_mode) = mode_res else {
+        let _ = std.os.into_raw(move fd)
+        fail PromptError { message: "failed to enter raw mode" }
+    }
+    defer {
+        std.sys.Tty.restore(fd, orig_mode) catch {
+            std.sys.IoError { .. } => {}
+        }
+        let _ = std.os.into_raw(move fd)
+    }
+
+    let block_lines = options.len() + 1
+    std.sys.Stdio.write_out("$question\r\n") catch {
+        std.sys.IoError { .. } => fail PromptError { message: "failed to write menu" }
+    }
+    for i in 0..options.len() {
+        let marker = if i == state.cursor { ">" } else { " " }
+        let opt = options[i]
+        std.sys.Stdio.write_out("$marker ${pad_label(opt.label, 7)} ${opt.desc}\r\n") catch {
+            std.sys.IoError { .. } => fail PromptError { message: "failed to write menu" }
+        }
+    }
+    std.sys.Stdio.write_out("$HINT\r\n") catch {
+        std.sys.IoError { .. } => fail PromptError { message: "failed to write menu" }
+    }
+
+    let buf = std.bytes.Bytes.with_capacity(8)
+    while true {
+        buf.clear()
+        let n = std.sys.Stdio.read_in_max(mut buf, 8) catch {
+            std.sys.IoError { kind, .. } => fail PromptError {
+                message: "failed to read key event: ${kind.message()}"
+            }
+        }
+        if n == 0 {
+            fail PromptError { message: "aborted by user" }
+        }
+        let key = parse_raw_key(buf.view_of())
+        let .Some(action) = classify_key(key) else { continue }
+        let outcome = apply(mut state, action)
+        match outcome {
+            .Confirm => return state.cursor,
+            .Abort => fail PromptError { message: "aborted by user" },
+            .Move => {
+                std.sys.Stdio.write_out("\x1b[${block_lines}A") catch {
+                    std.sys.IoError { .. } => fail PromptError { message: "failed to reposition the cursor" }
+                }
+                for i in 0..options.len() {
+                    let marker = if i == state.cursor { ">" } else { " " }
+                    let opt = options[i]
+                    std.sys.Stdio.write_out("\x1b[2K\r$marker ${pad_label(opt.label, 7)} ${opt.desc}\r\n") catch {
+                        std.sys.IoError { .. } => fail PromptError { message: "failed to write menu" }
+                    }
+                }
+                std.sys.Stdio.write_out("\x1b[2K\r$HINT\r\n") catch {
+                    std.sys.IoError { .. } => fail PromptError { message: "failed to write menu" }
+                }
+            },
+        }
+    }
+    state.cursor
+}
+
+priv fn numbered_menu(
+    question: str,
+    options: Vec<MenuOption>,
+    state: MenuState,
+) -> u64 needs { std.sys.Stdio } fails { PromptError } {
+    std.sys.Stdio.write_out("$question\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+    for i in 0..options.len() {
+        let opt = options[i]
+        std.sys.Stdio.write_out("  ${i + 1}: ${opt.label} (${opt.desc})\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    while true {
+        let input = read_line("Enter choice [1-${options.len()}, default ${state.cursor + 1}]: ")?
+        if input.is_empty() {
+            return state.cursor
+        }
+        let parsed: Option<u64> = try std.num.parse_u64(input)
+        if parsed is .Some(n) {
+            if n >= 1 && n <= options.len() {
+                return n - 1
+            }
+        }
+        std.sys.Stdio.eprintln("[WARN] invalid choice '$input'; enter a number from 1 to ${options.len()}")
+    }
+    state.cursor
+}
+
+priv fn select(
+    question: str,
+    options: Vec<MenuOption>,
+    default: Option<u64>,
+) -> u64 needs { std.sys.Stdio, std.sys.Tty } fails { PromptError } {
+    let .Some(state) = MenuState.new_at(options.len(), default) else {
+        fail PromptError { message: "select() requires at least one option" }
+    }
+    let idx = if std.sys.Stdio.is_tty(0) {
+        arrow_menu(question, options, mut state)?
+    } else {
+        numbered_menu(question, options, state)?
+    }
+    std.sys.Stdio.write_out("[INFO] selected: ${options[idx].label}\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+    idx
+}
+
+priv fn prompt_os() -> atomic_installer.pattern.Os needs { std.sys.Stdio, std.sys.Tty } fails { PromptError } {
+    let detected = atomic_installer.pattern.Os.detect()
+    if detected is .Some(os) {
+        std.sys.Stdio.write_out("[INFO] detected host OS: ${os.label()}\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    let default: Option<u64> = match detected {
+        .Some(.Macos) => .Some(0),
+        .Some(.Linux) => .Some(1),
+        .None => .None,
+    }
+    let options: Vec<MenuOption> = [
+        MenuOption { label: "macOS", desc: "Apple Silicon or Intel Mac" },
+        MenuOption { label: "Linux", desc: "Debian/Ubuntu/RHEL-family distro" },
+    ]
+    let idx = select("Select the operating system:", options, default)?
+    if idx == 0 { .Macos } else { .Linux }
+}
+
+priv fn prompt_arch() -> atomic_installer.pattern.Arch needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { PromptError } {
+    let detected = atomic_installer.pattern.Arch.detect()
+    if detected is .Some(arch) {
+        std.sys.Stdio.write_out("[INFO] detected host architecture: ${arch.label()}\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    let default: Option<u64> = match detected {
+        .Some(.Arm) => .Some(0),
+        .Some(.X86) => .Some(1),
+        .None => .None,
+    }
+    let options: Vec<MenuOption> = [
+        MenuOption { label: "ARM", desc: "Apple Silicon / AArch64" },
+        MenuOption { label: "x86", desc: "Intel / AMD 64-bit" },
+    ]
+    let idx = select("Select the CPU architecture:", options, default)?
+    if idx == 0 { .Arm } else { .X86 }
+}
+
+priv fn prompt_bit(
+    os: atomic_installer.pattern.Os,
+    arch: atomic_installer.pattern.Arch,
+) -> atomic_installer.pattern.Bit needs { std.sys.Stdio, std.sys.Tty } fails { PromptError } {
+    let bits = atomic_installer.pattern.Platform.available_bits(os, arch)
+    if bits.len() == 1 {
+        let bit = bits[0]
+        std.sys.Stdio.write_out("[INFO] only ${bit.label()} is available for ${os.label()} ${arch.label()}; using it\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+        return bit
+    }
+    std.sys.Stdio.write_out("[INFO] detected host bitness: 64-bit\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+    let options: Vec<MenuOption> = [
+        MenuOption { label: "64-bit", desc: "Recommended" },
+        MenuOption { label: "32-bit", desc: "Legacy or limited hardware only" },
+    ]
+    let idx = select("Select the bit type:", options, .Some(0))?
+    if idx == 0 { .Bit64 } else { .Bit32 }
+}
+
+pub fn resolve_platform(
+    args: atomic_installer.cli.Args,
+    auto: bool,
+) -> atomic_installer.pattern.Platform needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { PromptError } {
+    let os = match args.os {
+        .Some(o) => o,
+        .None => {
+            if auto {
+                match atomic_installer.pattern.Os.detect() {
+                    .Some(o) => {
+                        std.sys.Stdio.write_out("[INFO] auto: using detected host OS: ${o.label()}\n") catch {
+                            std.sys.IoError { .. } => {}
+                        }
+                        o
+                    },
+                    .None => prompt_os()?,
+                }
+            } else {
+                prompt_os()?
+            }
+        },
+    }
+    let arch = match args.arch {
+        .Some(a) => a,
+        .None => {
+            if auto {
+                match atomic_installer.pattern.Arch.detect() {
+                    .Some(a) => {
+                        std.sys.Stdio.write_out("[INFO] auto: using detected host architecture: ${a.label()}\n") catch {
+                            std.sys.IoError { .. } => {}
+                        }
+                        a
+                    },
+                    .None => prompt_arch()?,
+                }
+            } else {
+                prompt_arch()?
+            }
+        },
+    }
+    let bit = match args.bit {
+        .Some(b) => b,
+        .None => {
+            if auto {
+                let b = atomic_installer.pattern.Platform.auto_bit(os, arch)
+                std.sys.Stdio.write_out("[INFO] auto: using detected host bitness: ${b.label()}\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+                b
+            } else {
+                prompt_bit(os, arch)?
+            }
+        },
+    }
+    atomic_installer.pattern.Platform.from_parts(os, arch, bit) catch {
+        atomic_installer.pattern.PatternError { message } => fail PromptError { message }
+    }
+}
