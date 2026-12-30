@@ -1,9 +1,405 @@
 namespace atomic_installer
 
-pub fn main() -> u8 {
-    0
+@derive(std.Json)
+pub struct InstallSummary {
+    pub pwsh_binary: str
+    pub pwsh_link: str
+    pub skip_atomic: bool
+    pub no_atomics_repo: bool
 }
 
-test "placeholder" {
-    assert main() == 0
+priv struct AppError {
+    message: str
+}
+
+priv struct UsageError {
+    message: str
+}
+
+priv fn println_out(s: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("$s\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+pub fn atomic_summary_line(skip: bool, no_atomics_repo: bool) -> str {
+    if skip {
+        "Atomic Red Team: skipped (--skip-atomic)"
+    } else if no_atomics_repo {
+        "Atomic Red Team module installed without the atomics repository; run 'Invoke-AtomicRedTeam -getAtomics' from pwsh to download it later"
+    } else {
+        "Atomic Red Team: run 'Invoke-AtomicTest <technique-id>' from pwsh to use it"
+    }
+}
+
+pub fn completion_script(shell: str) -> str {
+    match shell {
+        "zsh" => "#compdef atomic-installer\n_atomic_installer() { _arguments '*: :(' ; }\ncompdef _atomic_installer atomic-installer\n",
+        "fish" => "complete -c atomic-installer -l os -a 'macos linux'\ncomplete -c atomic-installer -l arch -a 'arm x86'\ncomplete -c atomic-installer -l bit -a '32 64'\n",
+        _ => "atomic-installer() { :; }\ncomplete -F atomic-installer atomic-installer\n",
+    }
+}
+
+priv fn pwsh_works(pwsh_link: str) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { AppError } {
+    if !atomic_installer.fsutil.path_any_exists(pwsh_link) {
+        return false
+    }
+    let cmd = std.sys.command(pwsh_link)
+    std.sys.arg(mut cmd, "-v")
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => fail AppError {
+            message: "failed to execute $pwsh_link: ${kind.message()}"
+        }
+    }
+    let ok = (out.status == .Code { code: 0 }) && !out.stdout.is_empty()
+    if ok {
+        println_out("[INFO] existing pwsh version: ${out.stdout.trim()}")
+    } else {
+        println_out("[WARN] $pwsh_link exists but failed the version check; will reinstall")
+    }
+    ok
+}
+
+priv fn check_install(install_dir: str, pwsh_link: str) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { AppError } {
+    let ok = true
+    if atomic_installer.fsutil.path_any_exists(install_dir) {
+        println_out("[INFO] install dir present: $install_dir")
+    } else {
+        println_out("[WARN] install dir missing: $install_dir")
+        ok = false
+    }
+    if atomic_installer.fsutil.path_any_exists(pwsh_link) {
+        let cmd = std.sys.command(pwsh_link)
+        std.sys.arg(mut cmd, "-v")
+        let res = try std.sys.Process.run_status(cmd)
+        match res {
+            .Ok(o) => {
+                if (o.status == .Code { code: 0 }) && !o.stdout.is_empty() {
+                    println_out("[INFO] pwsh OK: ${o.stdout.trim()}")
+                } else {
+                    println_out("[WARN] pwsh link present but version check failed")
+                    ok = false
+                }
+            },
+            .Err(_) => {
+                println_out("[WARN] pwsh link present but version check failed")
+                ok = false
+            },
+        }
+    } else {
+        println_out("[WARN] pwsh link missing: $pwsh_link")
+        ok = false
+    }
+    if !ok {
+        fail AppError { message: "installation check failed" }
+    }
+}
+
+pub fn uninstall_with_ask(
+    install_dir: str,
+    pwsh_link: str,
+    ask: |str| -> std.Result<bool, AppError>,
+) needs { std.sys.Fs, std.sys.Stdio } fails { AppError } {
+    if !atomic_installer.fsutil.path_any_exists(install_dir) && !atomic_installer.fsutil.path_any_exists(pwsh_link) {
+        println_out("[WARN] nothing to uninstall")
+        return
+    }
+    println_out("[INFO] this will remove:")
+    println_out("  $install_dir")
+    println_out("  $pwsh_link")
+    let confirmed = ask("Remove these files and directories? [y/N]: ")?
+    if !confirmed {
+        fail AppError { message: "uninstall aborted" }
+    }
+    atomic_installer.fsutil.remove_if_symlink(pwsh_link) catch {
+        atomic_installer.fsutil.FsError { message } => fail AppError { message }
+    }
+    atomic_installer.fsutil.remove_dir_if_exists(install_dir) catch {
+        atomic_installer.fsutil.FsError { message } => fail AppError { message }
+    }
+    println_out("[INFO] uninstalled PowerShell and Atomic Red Team")
+}
+
+priv fn uninstall(install_dir: str, pwsh_link: str) needs { std.sys.Fs, std.sys.Stdio } fails { AppError } {
+    uninstall_with_ask(install_dir, pwsh_link) { prompt =>
+        let r = try atomic_installer.prompts.confirm(prompt)
+        match r {
+            .Ok(b) => .Ok(b),
+            .Err(atomic_installer.prompts.PromptError { message }) => .Err(AppError { message }),
+        }
+    }?
+}
+
+priv fn available_asset_names(assets: Vec<atomic_installer.github.Asset>) -> str {
+    let names = [a.name.clone() for a in assets]
+    std.text.join(names, ", ")
+}
+
+priv fn temp_archive_path(filename: str) -> str needs { std.sys.Env, std.sys.Process } {
+    let base = match std.sys.Env.var("TMPDIR") {
+        .Some(t) => if t.is_empty() { "/tmp" } else { t },
+        .None => "/tmp",
+    }
+    std.path.join(base, "atomic-installer-${std.sys.Process.pid()}-$filename")
+}
+
+priv fn install_powershell(
+    platform: atomic_installer.pattern.Platform,
+    install_dir: str,
+    bin_dir: str,
+    pwsh_link: str,
+    pwsh_binary: str,
+    force: bool,
+    version: Option<str>,
+    keep_archive: bool,
+    retries: u32,
+) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { AppError } {
+    println_out("[INFO] fetching the PowerShell release from GitHub")
+    let release = atomic_installer.github.fetch_release(version) catch {
+        atomic_installer.github.GithubError { message } => fail AppError { message }
+    }
+    println_out("[INFO] latest release: ${release.tag} (version ${release.version})")
+
+    let filename = platform.asset_filename(release.version)
+    let .Some(asset) = atomic_installer.github.find_asset(release.assets, filename) else {
+        fail AppError {
+            message: "no asset matching $filename in release ${release.tag}; available: ${available_asset_names(release.assets)}"
+        }
+    }
+    let .Some(hash_asset) = atomic_installer.github.find_asset(release.assets, "hashes.sha256") else {
+        fail AppError { message: "hashes.sha256 asset not found in release" }
+    }
+
+    let tmp = temp_archive_path(filename)
+    let result = try {
+        println_out("[INFO] downloading ${asset.name} (${asset.url})")
+        atomic_installer.download.download_to_file(asset.url, tmp, asset.name, retries) catch {
+            atomic_installer.download.DownloadError { message } => fail AppError { message }
+        }
+
+        println_out("[INFO] downloading checksums (hashes.sha256)")
+        let hash_bytes = atomic_installer.download.download_bytes(hash_asset.url, "hashes.sha256", retries) catch {
+            atomic_installer.download.DownloadError { message } => fail AppError { message }
+        }
+        let hashes = atomic_installer.github.parse_hashes(hash_bytes.view_of()) catch {
+            atomic_installer.github.GithubError { message } => fail AppError {
+                message: "failed to parse hashes.sha256: $message"
+            }
+        }
+        let .Some(expected) = hashes.get_cloned(filename) else {
+            fail AppError { message: "no checksum for $filename in hashes.sha256" }
+        }
+
+        println_out("[INFO] verifying SHA256 of ${asset.name}")
+        atomic_installer.download.verify_checksum(tmp, expected) catch {
+            atomic_installer.download.DownloadError { message } => fail AppError { message }
+        }
+        println_out("[INFO] checksum OK")
+
+        atomic_installer.fsutil.ensure_dir(install_dir) catch {
+            atomic_installer.fsutil.FsError { message } => fail AppError { message }
+        }
+        if force {
+            println_out("[INFO] --force: clearing existing contents of $install_dir")
+            atomic_installer.fsutil.clear_dir_contents(install_dir) catch {
+                atomic_installer.fsutil.FsError { message } => fail AppError { message }
+            }
+        }
+        println_out("[INFO] extracting ${asset.name} into $install_dir")
+        atomic_installer.download.extract_tar_gz(tmp, install_dir) catch {
+            atomic_installer.download.DownloadError { message } => fail AppError { message }
+        }
+        if !atomic_installer.fsutil.path_any_exists(pwsh_binary) {
+            fail AppError { message: "pwsh binary not found at $pwsh_binary after extraction" }
+        }
+    }
+
+    if keep_archive {
+        println_out("[INFO] kept archive at $tmp")
+    } else {
+        std.sys.Fs.remove(tmp) catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    result?
+
+    atomic_installer.fsutil.ensure_dir(bin_dir) catch {
+        atomic_installer.fsutil.FsError { message } => fail AppError { message }
+    }
+    atomic_installer.fsutil.create_or_replace_symlink(pwsh_binary, pwsh_link) catch {
+        atomic_installer.fsutil.FsError { message } => fail AppError { message }
+    }
+
+    let cmd = std.sys.command(pwsh_link)
+    std.sys.arg(mut cmd, "-v")
+    let out = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => fail AppError {
+            message: "failed to verify the installed $pwsh_link: ${kind.message()}"
+        }
+    }
+    if !(out.status == .Code { code: 0 }) {
+        fail AppError { message: "installed pwsh at $pwsh_link failed the version check" }
+    }
+    println_out("[INFO] installed pwsh version: ${out.stdout.trim()}")
+}
+
+priv fn real_main() needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio, std.sys.Tty } fails { UsageError, atomic_installer.atomic.AtomicExit, AppError } {
+    let raw = std.os.args()
+    let outcome = atomic_installer.cli.parse(raw) catch {
+        atomic_installer.cli.CliError { message } => fail UsageError { message }
+    }
+    let args = match outcome {
+        .Run { args } => args,
+        .Help => {
+            std.sys.Stdio.write_out(atomic_installer.cli.usage()) catch {
+                std.sys.IoError { .. } => {}
+            }
+            return
+        },
+    }
+
+    if args.completions is .Some(sh) {
+        std.sys.Stdio.write_out(completion_script(sh)) catch {
+            std.sys.IoError { .. } => {}
+        }
+        return
+    }
+
+    println_out("=== atomic-installer ===")
+    println_out("[INFO] installs PowerShell from the latest GitHub release, links pwsh, and installs Atomic Red Team")
+    println_out("")
+
+    let root = match args.prefix {
+        .Some(p) => p,
+        .None => {
+            let .Some(home) = std.sys.Env.var("HOME") else {
+                fail AppError { message: "HOME environment variable is not set" }
+            }
+            std.path.join(home, ".local")
+        },
+    }
+    let install_dir = std.path.join(root, "share/powershell")
+    let bin_dir = std.path.join(root, "bin")
+    let pwsh_link = std.path.join(bin_dir, "pwsh")
+    let pwsh_binary = std.path.join(install_dir, "pwsh")
+
+    if args.check {
+        check_install(install_dir, pwsh_link)?
+        return
+    }
+
+    if args.uninstall {
+        uninstall(install_dir, pwsh_link)?
+        return
+    }
+
+    let platform = atomic_installer.prompts.resolve_platform(args, args.auto) catch {
+        atomic_installer.prompts.PromptError { message } => fail AppError { message }
+    }
+    println_out("")
+    println_out("[INFO] selected platform: ${platform.describe()}")
+    println_out("[INFO] release asset pattern: powershell-<version>-${platform.token()}.tar.gz")
+
+    if args.dry_run {
+        println_out("[INFO] dry run: fetching release metadata only")
+        let release = atomic_installer.github.fetch_release(args.version) catch {
+            atomic_installer.github.GithubError { message } => fail AppError { message }
+        }
+        println_out("[INFO] latest release: ${release.tag} (version ${release.version})")
+        let filename = platform.asset_filename(release.version)
+        match atomic_installer.github.find_asset(release.assets, filename) {
+            .Some(a) => println_out("[INFO] would download: ${a.name} (${a.url})"),
+            .None => println_out("[WARN] no asset matching $filename"),
+        }
+        if atomic_installer.github.find_asset(release.assets, "hashes.sha256") is .Some(h) {
+            println_out("[INFO] checksums: ${h.url}")
+        }
+        return
+    }
+
+    let force = args.force
+    if args.upgrade && !force && atomic_installer.fsutil.path_any_exists(pwsh_link) {
+        let cmd = std.sys.command(pwsh_link)
+        std.sys.arg(mut cmd, "-v")
+        let out_res = try std.sys.Process.run_status(cmd)
+        if out_res is .Ok(out) {
+            let installed = out.stdout.trim()
+            let rel_res = try atomic_installer.github.fetch_release(args.version)
+            if rel_res is .Ok(rel) {
+                if !installed.contains(rel.version) {
+                    println_out("[INFO] upgrade: installed $installed != latest ${rel.version}; reinstalling")
+                    force = true
+                }
+            }
+        }
+    }
+
+    if !force && pwsh_works(pwsh_link)? {
+        println_out("[INFO] pwsh is already installed and working; skipping the PowerShell install")
+    } else {
+        install_powershell(
+            platform,
+            install_dir,
+            bin_dir,
+            pwsh_link,
+            pwsh_binary,
+            force,
+            args.version,
+            args.keep_archive,
+            args.retries,
+        )?
+    }
+
+    if args.skip_atomic {
+        println_out("[INFO] --skip-atomic given; not installing Atomic Red Team")
+    } else {
+        atomic_installer.atomic.run_atomic_install(pwsh_link, !args.no_atomics_repo, args.get_prereqs) catch {
+            atomic_installer.atomic.AtomicError { message } => fail AppError { message },
+            atomic_installer.atomic.AtomicExit { code } => fail atomic_installer.atomic.AtomicExit { code },
+        }
+    }
+
+    println_out("")
+    println_out("=== summary ===")
+    println_out("[INFO] PowerShell binary: $pwsh_binary")
+    println_out("[INFO] pwsh link: $pwsh_link")
+    println_out("[INFO] ${atomic_summary_line(args.skip_atomic, args.no_atomics_repo)}")
+    if args.json {
+        let summary = InstallSummary {
+            pwsh_binary,
+            pwsh_link,
+            skip_atomic: args.skip_atomic,
+            no_atomics_repo: args.no_atomics_repo,
+        }
+        println_out(std.json.encode(summary))
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        provide { tls.Unaudited } {
+            provide { http.tls.Live, http.DnsLookup } {
+                let code: u8 = 0
+                real_main() catch {
+                    UsageError { message } => {
+                        std.sys.Stdio.eprintln("[ERROR] $message")
+                        std.sys.Stdio.eprintln("")
+                        std.sys.Stdio.write_out(atomic_installer.cli.usage()) catch {
+                            std.sys.IoError { .. } => {}
+                        }
+                        code = 2
+                    },
+                    atomic_installer.atomic.AtomicExit { code: c } => {
+                        std.sys.Stdio.eprintln("[ERROR] Install-AtomicRedTeam exited with code $c")
+                        code = c
+                    },
+                    AppError { message } => {
+                        std.sys.Stdio.eprintln("[ERROR] $message")
+                        code = 1
+                    },
+                }
+                code
+            }
+        }
+    }
 }

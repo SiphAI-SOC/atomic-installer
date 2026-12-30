@@ -1,0 +1,57 @@
+namespace atomic_installer
+
+test "atomic summary default points to invoke atomic test" {
+    assert atomic_summary_line(false, false).contains("Invoke-AtomicTest")
+}
+
+test "atomic summary no atomics repo offers recovery" {
+    let line = atomic_summary_line(false, true)
+    assert line.contains("without the atomics repository")
+    assert line.contains("-getAtomics")
+}
+
+test "atomic summary skipped reports skip" {
+    assert atomic_summary_line(true, false).contains("--skip-atomic")
+    assert atomic_summary_line(true, true).contains("--skip-atomic")
+}
+
+test "completion script generates shell output" {
+    assert completion_script("zsh").contains("#compdef atomic-installer")
+    assert completion_script("fish").contains("complete -c atomic-installer")
+    assert completion_script("bash").contains("complete -F atomic-installer")
+}
+
+test "uninstall nothing installed asks nothing" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        let asked = false
+        uninstall_with_ask("/share/powershell", "/bin/pwsh") { _prompt => {
+            asked = true
+            .Ok(true)
+        } }?
+        assert !asked
+    }
+}
+
+test "uninstall declined aborts without removing" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/share/powershell")?
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.Fs.symlink("/share/powershell/pwsh", "/bin/pwsh")?
+        let r = try uninstall_with_ask("/share/powershell", "/bin/pwsh") { _prompt => .Ok(false) }
+        assert r.is_err()
+        assert atomic_installer.fsutil.path_any_exists("/share/powershell")
+        assert atomic_installer.fsutil.path_any_exists("/bin/pwsh")
+    }
+}
+
+test "uninstall removes symlink and install dir" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/share/powershell")?
+        std.sys.Fs.make_dir_all("/bin")?
+        std.sys.Fs.write("/share/powershell/pwsh", std.bytes.of_str("binary"))?
+        std.sys.Fs.symlink("/share/powershell/pwsh", "/bin/pwsh")?
+        uninstall_with_ask("/share/powershell", "/bin/pwsh") { _prompt => .Ok(true) }?
+        assert !atomic_installer.fsutil.path_any_exists("/share/powershell")
+        assert !atomic_installer.fsutil.path_any_exists("/bin/pwsh")
+    }
+}
