@@ -27,13 +27,13 @@ Nothing is installed into system directories and no package manager is used.
 
 ### Prebuilt Release Binary (Recommended)
 
-Download the archive for your platform and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SiphAI-SOC/atomic-installer-blood/releases), verify the checksum, and install to `~/.local/bin`:
+Download the archive for your platform and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SiphAI-SOC/atomic-installer/releases), verify the checksum, and install to `~/.local/bin`:
 
 ```sh
 VER="v0.1.0"
 TARGET="aarch64-apple-darwin" # or x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu
 ARCHIVE="atomic-installer-${VER}-${TARGET}.tar.gz"
-BASE="https://github.com/SiphAI-SOC/atomic-installer-blood/releases/download/${VER}"
+BASE="https://github.com/SiphAI-SOC/atomic-installer/releases/download/${VER}"
 
 curl -fsSL "${BASE}/${ARCHIVE}" -o "${ARCHIVE}"
 curl -fsSL "${BASE}/SHA256SUMS.txt" -o SHA256SUMS.txt
@@ -47,8 +47,8 @@ On macOS, replace `sha256sum -c -` with `shasum -a 256 -c -`.
 ### Build from Source
 
 ```sh
-git clone https://github.com/SiphAI-SOC/atomic-installer-blood.git
-cd atomic-installer-blood
+git clone https://github.com/SiphAI-SOC/atomic-installer.git
+cd atomic-installer
 blood pkg fetch
 blood build -o atomic-installer
 install -m 0755 atomic-installer ~/.local/bin/
