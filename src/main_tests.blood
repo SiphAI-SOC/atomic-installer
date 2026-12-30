@@ -59,3 +59,12 @@ test "uninstall removes symlink and install dir" {
         assert !atomic_installer.fsutil.path_any_exists("/bin/pwsh")
     }
 }
+
+test "resolve_temp_dir_from prefers cli flag over TMPDIR and default" {
+    assert resolve_temp_dir_from(.Some("/cli/tmp"), .Some("/env/tmp")) == "/cli/tmp"
+    assert resolve_temp_dir_from(.Some("  /cli/trim  "), .Some("/env/tmp")) == "/cli/trim"
+    assert resolve_temp_dir_from(.Some("   "), .Some("/env/tmp")) == "/env/tmp"
+    assert resolve_temp_dir_from(.None, .Some("/env/tmp")) == "/env/tmp"
+    assert resolve_temp_dir_from(.None, .Some("")) == "/tmp"
+    assert resolve_temp_dir_from(.None, .None) == "/tmp"
+}

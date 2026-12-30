@@ -19,6 +19,7 @@ priv struct InstallPaths {
     bin_dir: str
     pwsh_link: str
     pwsh_binary: str
+    tmp_dir: Option<str>
 }
 
 priv struct AppError {
@@ -146,11 +147,24 @@ priv fn available_asset_names(assets: Vec<atomic_installer.github.Asset>) -> str
     std.text.join(names, ", ")
 }
 
-priv fn temp_archive_path(filename: str) -> str needs { std.sys.Env, std.sys.Process } {
-    let base = match std.sys.Env.var("TMPDIR") {
-        .Some(t) => if t.is_empty() { "/tmp" } else { t },
+pub fn resolve_temp_dir_from(cli_tmp_dir: Option<str>, env_tmpdir: Option<str>) -> str {
+    match cli_tmp_dir {
+        .Some(d) => {
+            let trimmed = d.trim()
+            if !trimmed.is_empty() {
+                return trimmed
+            }
+        },
+        .None => {},
+    }
+    match env_tmpdir {
+        .Some(t) => if t.is_empty() { "/tmp" } else { t.clone() },
         .None => "/tmp",
     }
+}
+
+priv fn temp_archive_path(filename: str, cli_tmp_dir: Option<str>) -> str needs { std.sys.Env, std.sys.Process } {
+    let base = resolve_temp_dir_from(cli_tmp_dir, std.sys.Env.var("TMPDIR"))
     std.path.join(base, "atomic-installer-${std.sys.Process.pid()}-$filename")
 }
 
@@ -182,7 +196,7 @@ priv fn install_powershell(
         fail AppError { message: "hashes.sha256 asset not found in release" }
     }
 
-    let tmp = temp_archive_path(filename)
+    let tmp = temp_archive_path(filename, paths.tmp_dir)
     let result = try {
         println_out("[INFO] downloading ${asset.name} (${asset.url})")
         atomic_installer.download.download_to_file(asset.url, tmp, asset.name, retries) catch {
@@ -348,6 +362,7 @@ priv fn real_main() needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, 
             bin_dir: bin_dir.clone(),
             pwsh_link: pwsh_link.clone(),
             pwsh_binary: pwsh_binary.clone(),
+            tmp_dir: args.tmp_dir,
         }
         install_powershell(
             platform,

@@ -30,6 +30,7 @@ test "parses extended flags" {
         "--check",
         "--retries", "3",
         "--prefix", "/tmp/pwsh",
+        "--tmp-dir", "/var/tmp",
         "--get-prereqs",
         "--upgrade",
         "--json",
@@ -46,6 +47,7 @@ test "parses extended flags" {
     assert a.check
     assert a.retries == 3
     assert a.prefix == .Some("/tmp/pwsh")
+    assert a.tmp_dir == .Some("/var/tmp")
     assert a.get_prereqs
     assert a.upgrade
     assert a.json
@@ -72,6 +74,7 @@ test "defaults are empty" {
     assert !a.check
     assert a.retries == 0
     assert a.prefix.is_none()
+    assert a.tmp_dir.is_none()
     assert !a.get_prereqs
     assert !a.upgrade
     assert !a.json
@@ -154,5 +157,10 @@ test "invalid values are errors" {
     assert (try parse(["--retries", "nope"])).is_err()
     assert (try parse(["--version"])).is_err()
     assert (try parse(["--prefix"])).is_err()
+    assert (try parse(["--tmp-dir"])).is_err()
     assert (try parse(["--completions"])).is_err()
+}
+
+test "usage lists tmp-dir flag" {
+    assert usage().contains("--tmp-dir")
 }
