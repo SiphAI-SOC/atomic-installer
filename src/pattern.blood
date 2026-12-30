@@ -1,0 +1,155 @@
+namespace atomic_installer.pattern
+
+@derive(Copy, Eq, Show)
+pub enum Os {
+    Macos,
+    Linux,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Arch {
+    Arm,
+    X86,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Bit {
+    Bit32,
+    Bit64,
+}
+
+@derive(Copy, Eq)
+pub struct Platform {
+    pub os: Os
+    pub arch: Arch
+    pub bit: Bit
+}
+
+pub struct PatternError {
+    pub message: str
+}
+
+pub fn Os.parse(s: str) -> Option<Os> {
+    match std.text.ascii_lower_str(s) {
+        "macos" | "mac" | "darwin" | "osx" => .Some(.Macos),
+        "linux" => .Some(.Linux),
+        _ => .None,
+    }
+}
+
+pub fn Os.label(o: Os) -> str {
+    match o {
+        .Macos => "macOS",
+        .Linux => "Linux",
+    }
+}
+
+/// The host OS from Blood's compile-time target, if supported.
+pub fn Os.detect() -> Option<Os> {
+    if std.os.macos() {
+        .Some(.Macos)
+    } else if std.os.linux() {
+        .Some(.Linux)
+    } else {
+        .None
+    }
+}
+
+pub fn Arch.parse(s: str) -> Option<Arch> {
+    match std.text.ascii_lower_str(s) {
+        "arm" | "aarch64" | "arm64" => .Some(.Arm),
+        "x86" | "x64" | "amd64" | "x86_64" | "intel" => .Some(.X86),
+        _ => .None,
+    }
+}
+
+pub fn Arch.label(a: Arch) -> str {
+    match a {
+        .Arm => "ARM",
+        .X86 => "x86",
+    }
+}
+
+/// The host CPU architecture from `std.os.host_arch()`, if supported.
+pub fn Arch.detect() -> Option<Arch> needs { std.sys.Env } {
+    match std.os.host_arch() {
+        .Some(.Aarch64) => .Some(.Arm),
+        .Some(.X86_64) => .Some(.X86),
+        .None => .None,
+    }
+}
+
+pub fn Bit.parse(s: str) -> Option<Bit> {
+    match std.text.ascii_lower_str(s) {
+        "32" | "32-bit" | "32bit" | "i386" | "i686" => .Some(.Bit32),
+        "64" | "64-bit" | "64bit" => .Some(.Bit64),
+        _ => .None,
+    }
+}
+
+pub fn Bit.label(b: Bit) -> str {
+    match b {
+        .Bit32 => "32-bit",
+        .Bit64 => "64-bit",
+    }
+}
+
+/// The bit widths available for a given OS and architecture,
+/// based on the assets actually shipped by PowerShell.
+pub fn Platform.available_bits(os: Os, arch: Arch) -> Vec<Bit> {
+    match (os, arch) {
+        (.Macos, _) => [.Bit64],
+        (.Linux, .Arm) => [.Bit64, .Bit32],
+        (.Linux, .X86) => [.Bit64],
+    }
+}
+
+/// Builds a platform from parts, rejecting unsupported combinations.
+pub fn Platform.from_parts(os: Os, arch: Arch, bit: Bit) -> Platform fails { PatternError } {
+    let bits = Platform.available_bits(os, arch)
+    if bits.contains(bit) {
+        Platform { os, arch, bit }
+    } else {
+        let labels = [b.label() for b in bits]
+        let opts = std.text.join(labels, " or ")
+        fail PatternError {
+            message: "invalid combination: ${os.label()} ${arch.label()} ${bit.label()} has no PowerShell tar.gz asset; supported bit type(s): $opts"
+        }
+    }
+}
+
+/// The bit type `--auto` selects given the host pointer width. A single
+/// available bit always wins; otherwise the pointer width decides, falling
+/// back to 64-bit where 32-bit is not an available asset.
+pub fn Platform.bit_for_pointer_width(os: Os, arch: Arch, is_64: bool) -> Bit {
+    let bits = Platform.available_bits(os, arch)
+    if bits.len() == 1 {
+        return bits[0]
+    }
+    if is_64 { .Bit64 } else { .Bit32 }
+}
+
+/// The bit type `--auto` selects on the current host (Blood native targets are 64-bit).
+pub fn Platform.auto_bit(os: Os, arch: Arch) -> Bit {
+    Platform.bit_for_pointer_width(os, arch, true)
+}
+
+/// The release-asset token, e.g. "osx-arm64" or "linux-arm32".
+pub fn Platform.token(p: Platform) -> str {
+    match (p.os, p.arch, p.bit) {
+        (.Macos, .Arm, _) => "osx-arm64",
+        (.Macos, .X86, _) => "osx-x64",
+        (.Linux, .Arm, .Bit64) => "linux-arm64",
+        (.Linux, .Arm, .Bit32) => "linux-arm32",
+        (.Linux, .X86, _) => "linux-x64",
+    }
+}
+
+/// e.g. "powershell-7.6.4-osx-arm64.tar.gz"
+pub fn Platform.asset_filename(p: Platform, version: str) -> str {
+    "powershell-$version-${p.token()}.tar.gz"
+}
+
+pub fn Platform.describe(p: Platform) -> str {
+    "${p.os.label()} ${p.arch.label()} ${p.bit.label()}"
+}

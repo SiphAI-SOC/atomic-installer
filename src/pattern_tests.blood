@@ -1,0 +1,101 @@
+namespace atomic_installer.pattern
+
+test "valid combinations have correct tokens" {
+    let p1 = Platform.from_parts(.Macos, .Arm, .Bit64)?
+    assert p1.token() == "osx-arm64"
+    let p2 = Platform.from_parts(.Macos, .X86, .Bit64)?
+    assert p2.token() == "osx-x64"
+    let p3 = Platform.from_parts(.Linux, .Arm, .Bit64)?
+    assert p3.token() == "linux-arm64"
+    let p4 = Platform.from_parts(.Linux, .Arm, .Bit32)?
+    assert p4.token() == "linux-arm32"
+    let p5 = Platform.from_parts(.Linux, .X86, .Bit64)?
+    assert p5.token() == "linux-x64"
+}
+
+test "invalid combinations are rejected" {
+    let r1 = try Platform.from_parts(.Macos, .Arm, .Bit32)
+    assert r1.is_err()
+    let r2 = try Platform.from_parts(.Macos, .X86, .Bit32)
+    assert r2.is_err()
+    let r3 = try Platform.from_parts(.Linux, .X86, .Bit32)
+    assert r3.is_err()
+}
+
+test "asset filename matches github naming" {
+    let p1 = Platform.from_parts(.Macos, .Arm, .Bit64)?
+    assert p1.asset_filename("7.6.4") == "powershell-7.6.4-osx-arm64.tar.gz"
+    let p2 = Platform.from_parts(.Linux, .Arm, .Bit32)?
+    assert p2.asset_filename("7.6.4") == "powershell-7.6.4-linux-arm32.tar.gz"
+}
+
+test "available bits reflects real assets" {
+    assert Platform.available_bits(.Linux, .Arm) == [.Bit64, .Bit32]
+    assert Platform.available_bits(.Linux, .X86) == [.Bit64]
+    assert Platform.available_bits(.Macos, .Arm) == [.Bit64]
+    assert Platform.available_bits(.Macos, .X86) == [.Bit64]
+}
+
+test "parse accepts aliases" {
+    assert Os.parse("macos") == .Some(.Macos)
+    assert Os.parse("MAC") == .Some(.Macos)
+    assert Os.parse("darwin") == .Some(.Macos)
+    assert Os.parse("osx") == .Some(.Macos)
+    assert Os.parse("linux") == .Some(.Linux)
+    assert Os.parse("windows") == .None
+    assert Arch.parse("arm64") == .Some(.Arm)
+    assert Arch.parse("aarch64") == .Some(.Arm)
+    assert Arch.parse("x64") == .Some(.X86)
+    assert Arch.parse("AMD64") == .Some(.X86)
+    assert Arch.parse("intel") == .Some(.X86)
+    assert Bit.parse("32") == .Some(.Bit32)
+    assert Bit.parse("i386") == .Some(.Bit32)
+    assert Bit.parse("64") == .Some(.Bit64)
+    assert Bit.parse("64-bit") == .Some(.Bit64)
+}
+
+test "detect matches host os" {
+    let os = Os.detect()
+    if std.os.macos() {
+        assert os == .Some(.Macos)
+    } else if std.os.linux() {
+        assert os == .Some(.Linux)
+    } else {
+        assert os == .None
+    }
+}
+
+test "env const strings are parseable" {
+    assert Os.parse("macos") == .Some(.Macos)
+    assert Os.parse("linux") == .Some(.Linux)
+    assert Arch.parse("aarch64") == .Some(.Arm)
+    assert Arch.parse("x86_64") == .Some(.X86)
+}
+
+test "unsupported hosts are not detected" {
+    assert Os.parse("windows") == .None
+    assert Os.parse("freebsd") == .None
+    assert Arch.parse("riscv64") == .None
+    assert Arch.parse("powerpc64") == .None
+}
+
+test "bit for pointer width single option wins" {
+    assert Platform.bit_for_pointer_width(.Macos, .Arm, false) == .Bit64
+    assert Platform.bit_for_pointer_width(.Macos, .X86, false) == .Bit64
+    assert Platform.bit_for_pointer_width(.Linux, .X86, false) == .Bit64
+}
+
+test "bit for pointer width linux arm follows pointer width" {
+    assert Platform.bit_for_pointer_width(.Linux, .Arm, true) == .Bit64
+    assert Platform.bit_for_pointer_width(.Linux, .Arm, false) == .Bit32
+}
+
+test "auto bit matches 64 bit host pointer width" {
+    let oses: [Os; 2] = [.Macos, .Linux]
+    let arches: [Arch; 2] = [.Arm, .X86]
+    for os in oses {
+        for arch in arches {
+            assert Platform.auto_bit(os, arch) == Platform.bit_for_pointer_width(os, arch, true)
+        }
+    }
+}
