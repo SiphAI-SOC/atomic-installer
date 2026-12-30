@@ -1,0 +1,85 @@
+namespace atomic_installer.atomic
+
+pub const INSTALL_COMMAND: str = "IEX (IWR 'https://raw.githubusercontent.com/redcanaryco/invoke-atomicredteam/master/install-atomicredteam.ps1' -UseBasicParsing); Install-AtomicRedTeam"
+
+pub struct AtomicExit {
+    pub code: u8
+}
+
+pub struct AtomicError {
+    pub message: str
+}
+
+pub fn install_command(get_atomics: bool, get_prereqs: bool) -> str {
+    let cmd = INSTALL_COMMAND.clone()
+    if get_atomics {
+        cmd.push(" -getAtomics")
+    }
+    if get_prereqs {
+        cmd.push(" -getPrereqs")
+    }
+    cmd
+}
+
+priv fn to_bytes(s: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_str(s)
+    b
+}
+
+pub fn run_atomic_install(
+    pwsh: str,
+    get_atomics: bool,
+    get_prereqs: bool,
+) needs { std.sys.Process, std.sys.Stdio } fails { AtomicExit, AtomicError } {
+    std.sys.Stdio.write_out("[INFO] running the Atomic Red Team installer via $pwsh\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+    if get_atomics {
+        std.sys.Stdio.write_out("[INFO] installing with the atomics repository (-getAtomics)\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    } else {
+        std.sys.Stdio.write_out("[INFO] installing without the atomics repository (--no-atomics-repo)\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    if get_prereqs {
+        std.sys.Stdio.write_out("[INFO] installing prerequisites (-getPrereqs)\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    let argv: Vec<std.bytes.Bytes> = [
+        to_bytes(pwsh),
+        to_bytes("-NoProfile"),
+        to_bytes("-Command"),
+        to_bytes(install_command(get_atomics, get_prereqs)),
+    ]
+    let cmd = std.sys.RawCommand.new(move argv)
+    let opts = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: false,
+        detached: false,
+    }
+    let status = std.sys.run_raw_inherit(cmd, opts) catch {
+        std.sys.IoError { kind, .. } => fail AtomicError {
+            message: "failed to execute $pwsh: ${kind.message()}"
+        }
+    }
+    match status {
+        .Code { code } => {
+            if code == 0 {
+                std.sys.Stdio.write_out("[INFO] Atomic Red Team install finished successfully\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            } else {
+                fail AtomicExit { code }
+            }
+        },
+        .Signal { .. } => fail AtomicExit { code: 1 },
+        .Unknown => fail AtomicExit { code: 1 },
+    }
+}

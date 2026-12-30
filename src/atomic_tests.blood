@@ -1,0 +1,13 @@
+namespace atomic_installer.atomic
+
+test "install command includes get atomics" {
+    assert install_command(true, false).ends_with(" -getAtomics")
+}
+
+test "install command omits get atomics" {
+    assert !install_command(false, false).contains("-getAtomics")
+}
+
+test "install command includes get prereqs" {
+    assert install_command(false, true).contains("-getPrereqs")
+}
