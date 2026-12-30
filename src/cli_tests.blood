@@ -1,0 +1,158 @@
+namespace atomic_installer.cli
+
+test "parses all flags" {
+    let args: Vec<str> = [
+        "--os", "linux",
+        "--arch", "arm",
+        "--bit", "32",
+        "--force",
+        "--skip-atomic",
+        "--no-atomics-repo",
+    ]
+    let outcome = parse(args)?
+    let .Run { args: a } = outcome else {
+        assert false
+        return
+    }
+    assert a.os == .Some(.Linux)
+    assert a.arch == .Some(.Arm)
+    assert a.bit == .Some(.Bit32)
+    assert a.force
+    assert a.skip_atomic
+    assert a.no_atomics_repo
+}
+
+test "parses extended flags" {
+    let args: Vec<str> = [
+        "--version", "v7.6.4",
+        "--dry-run",
+        "--keep-archive",
+        "--check",
+        "--retries", "3",
+        "--prefix", "/tmp/pwsh",
+        "--get-prereqs",
+        "--upgrade",
+        "--json",
+        "--completions", "zsh",
+    ]
+    let outcome = parse(args)?
+    let .Run { args: a } = outcome else {
+        assert false
+        return
+    }
+    assert a.version == .Some("v7.6.4")
+    assert a.dry_run
+    assert a.keep_archive
+    assert a.check
+    assert a.retries == 3
+    assert a.prefix == .Some("/tmp/pwsh")
+    assert a.get_prereqs
+    assert a.upgrade
+    assert a.json
+    assert a.completions == .Some("zsh")
+}
+
+test "defaults are empty" {
+    let outcome = parse([])?
+    let .Run { args: a } = outcome else {
+        assert false
+        return
+    }
+    assert a.os.is_none()
+    assert a.arch.is_none()
+    assert a.bit.is_none()
+    assert !a.auto
+    assert !a.uninstall
+    assert !a.force
+    assert !a.skip_atomic
+    assert !a.no_atomics_repo
+    assert a.version.is_none()
+    assert !a.dry_run
+    assert !a.keep_archive
+    assert !a.check
+    assert a.retries == 0
+    assert a.prefix.is_none()
+    assert !a.get_prereqs
+    assert !a.upgrade
+    assert !a.json
+    assert a.completions.is_none()
+}
+
+test "parses auto flag" {
+    let .Run { args: a } = parse(["--auto"])? else {
+        assert false
+        return
+    }
+    assert a.auto
+}
+
+test "parses short auto flag" {
+    let .Run { args: a } = parse(["-a"])? else {
+        assert false
+        return
+    }
+    assert a.auto
+}
+
+test "parses uninstall flag" {
+    let .Run { args: a } = parse(["--uninstall"])? else {
+        assert false
+        return
+    }
+    assert a.uninstall
+}
+
+test "parses short uninstall flag" {
+    let .Run { args: a } = parse(["-u"])? else {
+        assert false
+        return
+    }
+    assert a.uninstall
+}
+
+test "parses no atomics repo flag" {
+    let .Run { args: a } = parse(["--no-atomics-repo"])? else {
+        assert false
+        return
+    }
+    assert a.no_atomics_repo
+}
+
+test "usage lists auto flag" {
+    let u = usage()
+    assert u.contains("--auto")
+    assert u.contains("-a,")
+}
+
+test "usage lists uninstall flag" {
+    let u = usage()
+    assert u.contains("--uninstall")
+    assert u.contains("-u,")
+}
+
+test "usage lists no atomics repo flag" {
+    assert usage().contains("--no-atomics-repo")
+}
+
+test "help returns help outcome" {
+    let o1 = parse(["--help"])?
+    assert o1 is .Help
+    let o2 = parse(["-h"])?
+    assert o2 is .Help
+}
+
+test "unknown flag is an error" {
+    let r = try parse(["--bogus"])
+    assert r.is_err()
+}
+
+test "invalid values are errors" {
+    assert (try parse(["--os", "windows"])).is_err()
+    assert (try parse(["--arch", "riscv"])).is_err()
+    assert (try parse(["--bit", "128"])).is_err()
+    assert (try parse(["--os"])).is_err()
+    assert (try parse(["--retries", "nope"])).is_err()
+    assert (try parse(["--version"])).is_err()
+    assert (try parse(["--prefix"])).is_err()
+    assert (try parse(["--completions"])).is_err()
+}
