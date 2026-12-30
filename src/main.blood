@@ -1,0 +1,9 @@
+namespace atomic_installer
+
+pub fn main() -> u8 {
+    0
+}
+
+test "placeholder" {
+    assert main() == 0
+}

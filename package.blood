@@ -1,5 +1,17 @@
 Package {
-    name: "siphai_atomic_installer_blood"
+    name: "atomic_installer"
     version: "0.1.0"
-    entry: "siphai_atomic_installer_blood.main"
+    toolchain: "0.0.28"
+    entry: "atomic_installer.main"
+    src: "src"
+    deps: [
+        Dep { name: "tar", source: .Blood }
+        Dep { name: "http.tls", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+    grants: [
+        Grant { via: ["http.tls", "http"], source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Grant { via: ["http.tls", "http", "schedule"], source: .Blood, caps: [.Clock] }
+        Grant { via: ["http.tls", "tls"], source: .Blood, caps: [.Fs] }
+        Grant { via: ["http.tls", "tls.io"], source: .Blood, caps: [.Fs, .Net] }
+    ]
 }

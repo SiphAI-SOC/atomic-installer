@@ -6,4 +6,9 @@
 *.exp
 *.o
 *.obj
+*.tar.gz
+dist/
+.DS_Store
+/atomic-installer
+/atomic_installer
 /siphai_atomic_installer_blood
