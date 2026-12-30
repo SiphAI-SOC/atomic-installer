@@ -1,0 +1,372 @@
+namespace atomic_installer.download
+
+pub const MAX_REDIRECTS: u64 = 10
+pub const MAX_DECOMPRESSED_BYTES: u64 = 1024 * 1024 * 1024
+pub const MAX_DOWNLOAD_BYTES: u64 = 512 * 1024 * 1024
+
+pub struct DownloadError {
+    pub message: str
+}
+
+/// Downloads a URL to a file, printing a progress line when the size is known.
+pub fn download_to_file(
+    url: str,
+    dest: str,
+    label: str,
+    retries: u32,
+) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Fs, std.sys.Stdio } fails { DownloadError } {
+    let last_err = ""
+    let attempt: u64 = 0
+    let max_attempts = retries.to_u64() + 1
+    while attempt < max_attempts {
+        if attempt > 0 {
+            std.sys.Stdio.write_out("[WARN] retrying $label (attempt ${attempt + 1})\n") catch {
+                std.sys.IoError { .. } => {}
+            }
+        }
+        let r = try download_to_file_once(url, dest, label)
+        match r {
+            .Ok(_) => return,
+            .Err(e) => { last_err = e.message },
+        }
+        attempt += 1
+    }
+    fail DownloadError { message: last_err }
+}
+
+priv fn open_following_redirects(
+    initial_url: str,
+    label: str,
+) -> http.HttpStream needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { DownloadError } {
+    let url = initial_url.clone()
+    let hops: u64 = 0
+    while hops <= MAX_REDIRECTS {
+        let req = http.ClientRequest.get(url.clone())
+            .with_header("User-Agent", atomic_installer.github.user_agent())
+            .with_max_response_bytes(MAX_DOWNLOAD_BYTES) catch {
+            _ => fail DownloadError { message: "failed to construct HTTP headers for $url" }
+        }
+        let stream = http.HttpStream.open(req, http.StreamConfig.default()) catch {
+            e => fail DownloadError {
+                message: "failed to download $label from $url: ${e.describe()}"
+            }
+        }
+        if stream.is_redirect() {
+            let loc = stream.header("location")
+            stream.close()
+            let .Some(next_url) = loc else {
+                fail DownloadError { message: "redirect without Location header while downloading $label from $url" }
+            }
+            if hops == MAX_REDIRECTS {
+                fail DownloadError { message: "too many redirects while downloading $label" }
+            }
+            url = next_url
+            hops += 1
+            continue
+        }
+        if !stream.is_ok() {
+            let status = stream.status()
+            stream.close()
+            fail DownloadError { message: "failed to download $label from $url: HTTP $status" }
+        }
+        return stream
+    }
+    fail DownloadError { message: "too many redirects while downloading $label" }
+}
+
+priv fn download_to_file_once(
+    url: str,
+    dest: str,
+    label: str,
+) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Fs, std.sys.Stdio } fails { DownloadError } {
+    let stream = open_following_redirects(url, label)?
+    defer stream.close()
+    let total: Option<u64> = match stream.header("content-length") {
+        .Some(v) => {
+            let p: Option<u64> = try std.num.parse_u64(v.trim())
+            p
+        },
+        .None => .None,
+    }
+    let out: Vec<u8> = []
+    let downloaded: u64 = 0
+    let last_pct: u64 = std.u64.MAX
+    while true {
+        let maybe_chunk = stream.next_chunk() catch {
+            e => fail DownloadError {
+                message: "failed while downloading $label: ${e.describe()}"
+            }
+        }
+        let .Some(chunk) = maybe_chunk else { break }
+        if chunk.is_empty() {
+            continue
+        }
+        downloaded += chunk.len()
+        if downloaded > MAX_DOWNLOAD_BYTES {
+            fail DownloadError { message: "download of $label exceeded maximum allowed size" }
+        }
+        for b in chunk {
+            out.push(b)
+        }
+        if total is .Some(tot) {
+            let denom = if tot > 0 { tot } else { 1 }
+            let pct = (downloaded * 100) / denom
+            if pct != last_pct {
+                last_pct = pct
+                std.sys.Stdio.write_out("\r[INFO] $label: $downloaded / $tot bytes ($pct%)") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            }
+        }
+    }
+    if total.is_some() {
+        std.sys.Stdio.write_out("\n") catch {
+            std.sys.IoError { .. } => {}
+        }
+    }
+    std.sys.Fs.write(dest, out) catch {
+        std.sys.IoError { kind, .. } => fail DownloadError {
+            message: "failed to write $dest: ${kind.message()}"
+        }
+    }
+    std.sys.Stdio.write_out("[INFO] downloaded $label to $dest\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+/// Downloads a URL into memory and returns the raw bytes.
+pub fn download_bytes(
+    url: str,
+    label: str,
+    retries: u32,
+) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Stdio } fails { DownloadError } {
+    let last_err = ""
+    let attempt: u64 = 0
+    let max_attempts = retries.to_u64() + 1
+    while attempt < max_attempts {
+        if attempt > 0 {
+            std.sys.Stdio.write_out("[WARN] retrying $label (attempt ${attempt + 1})\n") catch {
+                std.sys.IoError { .. } => {}
+            }
+        }
+        let r = try download_bytes_once(url, label)
+        match r {
+            .Ok(b) => return b,
+            .Err(e) => { last_err = e.message },
+        }
+        attempt += 1
+    }
+    fail DownloadError { message: last_err }
+}
+
+priv fn download_bytes_once(
+    url: str,
+    label: str,
+) -> Vec<u8> needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup } fails { DownloadError } {
+    let stream = open_following_redirects(url, label)?
+    defer stream.close()
+    stream.read_all_bytes() catch {
+        e => fail DownloadError {
+            message: "failed while downloading $label: ${e.describe()}"
+        }
+    }
+}
+
+pub fn sha256_of_file(path: str) -> str needs { std.sys.Fs } fails { DownloadError } {
+    let fd = std.sys.Fs.open(path, .Read) catch {
+        std.sys.IoError { kind, .. } => fail DownloadError {
+            message: "failed to open $path: ${kind.message()}"
+        }
+    }
+    defer std.sys.Fs.close_quiet(move fd)
+    let hasher = std.crypto.Sha256.new()
+    let buf = std.bytes.Bytes.with_capacity(65536)
+    while true {
+        buf.clear()
+        let n = std.sys.Fs.read_some(fd, mut buf) catch {
+            std.sys.IoError { kind, .. } => fail DownloadError {
+                message: "failed to read $path: ${kind.message()}"
+            }
+        }
+        if n == 0 {
+            break
+        }
+        hasher.update(buf.view_of())
+    }
+    let digest = hasher.finish()
+    std.enc.hex_32(digest)
+}
+
+pub fn verify_checksum(file: str, expected_hex: str) needs { std.sys.Fs } fails { DownloadError } {
+    let actual = sha256_of_file(file)?
+    if !std.text.eq_ignore_ascii_case(actual, expected_hex) {
+        fail DownloadError {
+            message: "SHA256 mismatch for $file: expected $expected_hex, got $actual"
+        }
+    }
+}
+
+/// Rejects empty, absolute, or parent-traversal (`..`) archive entry paths.
+pub fn validate_archive_path(entry_path: str) fails { DownloadError } {
+    if entry_path.is_empty() || entry_path.starts_with("/") || entry_path.starts_with("\\") {
+        fail DownloadError { message: "unsafe path in archive: $entry_path" }
+    }
+    for part in entry_path.split("/") {
+        if part == ".." {
+            fail DownloadError { message: "unsafe path in archive: $entry_path" }
+        }
+        for sub in part.split("\\") {
+            if sub == ".." {
+                fail DownloadError { message: "unsafe path in archive: $entry_path" }
+            }
+        }
+    }
+}
+
+priv fn validate_tar_bytes(tar_bytes: [u8]) fails { DownloadError } {
+    let reader = tar.Reader.new()
+    reader.push(tar_bytes)
+    reader.finish()
+    while true {
+        let step = reader.next() catch {
+            _ => fail DownloadError { message: "failed to read archive entries" }
+        }
+        match step {
+            .Entry { header } => {
+                validate_archive_path(header.path)?
+                if header.kind == .Symlink || header.kind == .Hardlink {
+                    if header.link.starts_with("/") || header.link.starts_with("\\") {
+                        fail DownloadError { message: "unsafe link target in archive: ${header.link}" }
+                    }
+                    for part in header.link.split("/") {
+                        if part == ".." {
+                            fail DownloadError { message: "unsafe link target in archive: ${header.link}" }
+                        }
+                    }
+                }
+            },
+            .Data { .. } => {
+                reader.skip_data()
+            },
+            .EntryEnd => {},
+            .End => return,
+            .NeedMore => fail DownloadError { message: "unexpected end of tar archive" },
+        }
+    }
+}
+
+pub fn extract_tar_gz(archive: str, dest: str) needs { std.sys.Fs } fails { DownloadError } {
+    let gz_bytes = std.sys.Fs.read(archive) catch {
+        std.sys.IoError { kind, .. } => fail DownloadError {
+            message: "failed to open $archive: ${kind.message()}"
+        }
+    }
+    let tar_bytes = std.compress.gzip.decompress(gz_bytes.view_of(), MAX_DECOMPRESSED_BYTES) catch {
+        _ => fail DownloadError { message: "failed to decompress $archive" }
+    }
+
+    // Pass 1: reject unsafe paths before extracting anything.
+    validate_tar_bytes(tar_bytes.view_of())?
+
+    // Pass 2: extract entries into dest.
+    let reader = tar.Reader.new()
+    reader.push(tar_bytes.view_of())
+    reader.finish()
+
+    let cur_path = ""
+    let cur_kind: tar.Kind = .Regular
+    let cur_mode: u32 = 0
+    let cur_data: Vec<u8> = []
+    let in_entry = false
+
+    while true {
+        let step = reader.next() catch {
+            _ => fail DownloadError { message: "failed to extract $archive into $dest" }
+        }
+        match step {
+            .Entry { header } => {
+                cur_path = header.path.clone()
+                cur_kind = header.kind
+                cur_mode = header.mode
+                cur_data.clear()
+                in_entry = true
+                let out_path = std.path.join(dest, cur_path)
+                match header.kind {
+                    .Directory => {
+                        std.sys.Fs.make_dir_all(out_path) catch {
+                            std.sys.IoError { kind, .. } => fail DownloadError {
+                                message: "failed to create directory $out_path: ${kind.message()}"
+                            }
+                        }
+                    },
+                    .Symlink => {
+                        let parent = try std.path.parent(out_path)
+                        if parent is .Ok(p) {
+                            if !p.is_empty() {
+                                std.sys.Fs.make_dir_all(p) catch {
+                                    std.sys.IoError { .. } => {}
+                                }
+                            }
+                        }
+                        let existing = try std.sys.Fs.lstat(out_path)
+                        if existing.is_ok() {
+                            std.sys.Fs.remove(out_path) catch {
+                                std.sys.IoError { .. } => {}
+                            }
+                        }
+                        std.sys.Fs.symlink(header.link, out_path) catch {
+                            std.sys.IoError { kind, .. } => fail DownloadError {
+                                message: "failed to create symlink $out_path: ${kind.message()}"
+                            }
+                        }
+                    },
+                    .Hardlink => {},
+                    .Regular => {},
+                }
+            },
+            .Data { at, len } => {
+                let buf = reader.buffer()
+                let end = at + len
+                let idx = at
+                while idx < end {
+                    cur_data.push(buf[idx])
+                    idx += 1
+                }
+            },
+            .EntryEnd => {
+                if in_entry && cur_kind == .Regular {
+                    let out_path = std.path.join(dest, cur_path)
+                    let parent = try std.path.parent(out_path)
+                    if parent is .Ok(p) {
+                        if !p.is_empty() {
+                            std.sys.Fs.make_dir_all(p) catch {
+                                std.sys.IoError { .. } => {}
+                            }
+                        }
+                    }
+                    let data_to_write = std.mem.take(mut cur_data)
+                    std.sys.Fs.write(out_path, data_to_write) catch {
+                        std.sys.IoError { kind, .. } => fail DownloadError {
+                            message: "failed to write $out_path: ${kind.message()}"
+                        }
+                    }
+                    if cur_mode != 0 {
+                        let fd_res = try std.sys.Fs.open(out_path, .ReadWrite)
+                        match move fd_res {
+                            .Ok(fd) => {
+                                std.sys.set_file_mode(fd, cur_mode & 0o777) catch {
+                                    std.sys.IoError { .. } => {}
+                                }
+                                std.sys.Fs.close_quiet(move fd)
+                            },
+                            .Err(_) => {},
+                        }
+                    }
+                }
+                in_entry = false
+            },
+            .End => return,
+            .NeedMore => fail DownloadError { message: "unexpected end of tar archive" },
+        }
+    }
+}

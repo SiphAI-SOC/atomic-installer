@@ -1,0 +1,66 @@
+namespace atomic_installer.download
+
+test "sha256 of file matches known value" {
+    provide { std.sys.MemFs() } {
+        let data = std.bytes.of_str("hello world")
+        std.sys.Fs.write("/f.bin", data)?
+        assert sha256_of_file("/f.bin")? == "b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"
+    }
+}
+
+test "verify checksum accepts match and rejects mismatch" {
+    provide { std.sys.MemFs() } {
+        let data = std.bytes.of_str("hello world")
+        std.sys.Fs.write("/f.bin", data)?
+        let good = sha256_of_file("/f.bin")?
+        verify_checksum("/f.bin", good)?
+        let bad = "0000000000000000000000000000000000000000000000000000000000000000"
+        assert (try verify_checksum("/f.bin", bad)).is_err()
+    }
+}
+
+test "validate archive path rejects traversal and absolute paths" {
+    validate_archive_path("pwsh")?
+    validate_archive_path("sub/dir/file.dll")?
+    assert (try validate_archive_path("")).is_err()
+    assert (try validate_archive_path("/etc/passwd")).is_err()
+    assert (try validate_archive_path("../evil")).is_err()
+    assert (try validate_archive_path("a/../../evil")).is_err()
+    assert (try validate_archive_path("a\\..\\evil")).is_err()
+}
+
+test "extract tar gz unpacks fixture" {
+    provide { std.sys.MemFs() } {
+        let payload = std.bytes.of_str("pwsh-binary-bytes")
+        let h = tar.Header.file("pwsh", payload.len())
+        h.mode = 0o755
+        let tar_out: Vec<u8> = []
+        let w = tar.Writer.new()
+        w.write_entry(h, payload.view_of(), mut tar_out)?
+        w.finish(mut tar_out)?
+        let gz = std.compress.gzip.compress(tar_out.view_of())
+        std.sys.Fs.write("/fixture.tar.gz", gz)?
+        std.sys.Fs.make_dir_all("/out")?
+
+        extract_tar_gz("/fixture.tar.gz", "/out")?
+        let extracted = std.sys.Fs.read_text("/out/pwsh")?
+        assert extracted == "pwsh-binary-bytes"
+    }
+}
+
+test "extract tar gz rejects path traversal entry" {
+    provide { std.sys.MemFs() } {
+        let payload = std.bytes.of_str("evil")
+        let h = tar.Header.file("../evil", payload.len())
+        let tar_out: Vec<u8> = []
+        let w = tar.Writer.for_format(.Ustar, tar.Options.raw())
+        w.write_entry(h, payload.view_of(), mut tar_out)?
+        w.finish(mut tar_out)?
+        let gz = std.compress.gzip.compress(tar_out.view_of())
+        std.sys.Fs.write("/evil.tar.gz", gz)?
+        std.sys.Fs.make_dir_all("/out")?
+
+        let r = try extract_tar_gz("/evil.tar.gz", "/out")
+        assert r.is_err()
+    }
+}
