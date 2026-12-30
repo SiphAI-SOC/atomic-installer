@@ -1,6 +1,6 @@
 namespace atomic_installer.cli
 
-pub const VERSION: str = "0.1.1"
+pub const VERSION: str = "0.1.2"
 
 pub struct Args {
     pub os: Option<atomic_installer.pattern.Os>

@@ -1,6 +1,6 @@
 Package {
     name: "atomic_installer"
-    version: "0.1.1"
+    version: "0.1.2"
     toolchain: "0.0.28"
     entry: "atomic_installer.main"
     src: "src"
