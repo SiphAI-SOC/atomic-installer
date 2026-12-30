@@ -1,0 +1,94 @@
+namespace atomic_installer.fsutil
+
+test "ensure dir creates missing path" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        ensure_dir("/tmp/a/b/c")?
+        let st = std.sys.Fs.lstat("/tmp/a/b/c")?
+        assert st.kind == .Dir
+    }
+}
+
+test "ensure dir rejects existing file" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/file", [120u8])?
+        let r = try ensure_dir("/file")
+        assert r.is_err()
+    }
+}
+
+test "clear dir contents empties dir" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/root/a/b")?
+        std.sys.Fs.write("/root/a/b/f", [120u8])?
+        clear_dir_contents("/root")?
+        assert !path_any_exists("/root/a")
+        assert path_any_exists("/root")
+    }
+}
+
+test "symlink created and replaced" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/target", [120u8])?
+        create_or_replace_symlink("/target", "/link")?
+        assert std.sys.Fs.read_link("/link")? == "/target"
+        create_or_replace_symlink("/target", "/link")?
+        assert std.sys.Fs.read_link("/link")? == "/target"
+    }
+}
+
+test "symlink refuses regular file blocker" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/target", [120u8])?
+        std.sys.Fs.write("/link", [98u8])?
+        let r = try create_or_replace_symlink("/target", "/link")
+        assert r.is_err()
+    }
+}
+
+test "remove if symlink removes symlink only" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/target", [120u8])?
+        std.sys.Fs.symlink("/target", "/link")?
+        remove_if_symlink("/link")?
+        assert !path_any_exists("/link")
+        assert path_any_exists("/target")
+    }
+}
+
+test "remove if symlink removes dangling symlink" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.symlink("/gone", "/link")?
+        assert path_any_exists("/link")
+        remove_if_symlink("/link")?
+        assert !path_any_exists("/link")
+    }
+}
+
+test "remove if symlink warns on regular file" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.write("/file", [120u8])?
+        remove_if_symlink("/file")?
+        assert path_any_exists("/file")
+    }
+}
+
+test "remove if symlink noop when missing" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        remove_if_symlink("/missing")?
+    }
+}
+
+test "remove dir if exists removes dir" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/a/b")?
+        std.sys.Fs.write("/a/b/f", [120u8])?
+        remove_dir_if_exists("/a/b")?
+        assert !path_any_exists("/a/b")
+    }
+}
+
+test "remove dir if exists noop when missing" {
+    provide { std.sys.MemFs(), std.sys.Stdio.Capture } {
+        remove_dir_if_exists("/missing")?
+    }
+}

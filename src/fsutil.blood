@@ -1,0 +1,154 @@
+namespace atomic_installer.fsutil
+
+pub struct FsError {
+    pub message: str
+}
+
+/// True when the path exists, including as a dangling symlink (`lstat`).
+pub fn path_any_exists(path: str) -> bool needs { std.sys.Fs } {
+    let r = try std.sys.Fs.lstat(path)
+    r.is_ok()
+}
+
+pub fn ensure_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { FsError } {
+    let r = try std.sys.Fs.lstat(path)
+    if r is .Ok(st) {
+        if st.kind == .Dir {
+            return
+        }
+        if st.kind == .Symlink {
+            let resolved = try std.sys.Fs.resolve(path)
+            if resolved is .Ok(target) {
+                let tr = try std.sys.Fs.lstat(target)
+                if tr is .Ok(tst) {
+                    if tst.kind == .Dir {
+                        return
+                    }
+                }
+            }
+        }
+        fail FsError { message: "$path exists but is not a directory" }
+    }
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, .. } => fail FsError {
+            message: "failed to create directory $path: ${kind.message()}"
+        }
+    }
+    std.sys.Stdio.write_out("[INFO] created directory $path\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+pub fn clear_dir_contents(path: str) needs { std.sys.Fs } fails { FsError } {
+    if !path_any_exists(path) {
+        return
+    }
+    let entries = std.sys.Fs.list(path) catch {
+        std.sys.IoError { kind, .. } => fail FsError {
+            message: "failed to read $path: ${kind.message()}"
+        }
+    }
+    for entry in entries {
+        let p = std.path.join(path, entry.name)
+        std.sys.Fs.remove_tree(p) catch {
+            std.sys.IoError { kind, .. } => fail FsError {
+                message: "failed to remove $p: ${kind.message()}"
+            }
+        }
+    }
+}
+
+pub fn create_or_replace_symlink(target: str, link: str) needs { std.sys.Fs, std.sys.Stdio } fails { FsError } {
+    let r = try std.sys.Fs.lstat(link)
+    match r {
+        .Ok(meta) => {
+            if meta.kind == .Symlink {
+                std.sys.Fs.remove(link) catch {
+                    std.sys.IoError { kind, .. } => fail FsError {
+                        message: "failed to remove existing symlink $link: ${kind.message()}"
+                    }
+                }
+                std.sys.Stdio.write_out("[INFO] replaced existing symlink $link\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            } else {
+                fail FsError {
+                    message: "$link already exists and is not a symlink; remove it manually before retrying"
+                }
+            }
+        },
+        .Err(e) => {
+            if e.kind != .NotFound {
+                fail FsError {
+                    message: "failed to inspect $link: ${e.kind.message()}"
+                }
+            }
+        },
+    }
+    std.sys.Fs.symlink(target, link) catch {
+        std.sys.IoError { kind, .. } => fail FsError {
+            message: "failed to create symlink $link -> $target: ${kind.message()}"
+        }
+    }
+    std.sys.Stdio.write_out("[INFO] created symlink $link -> $target\n") catch {
+        std.sys.IoError { .. } => {}
+    }
+}
+
+pub fn remove_if_symlink(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { FsError } {
+    let r = try std.sys.Fs.lstat(path)
+    match r {
+        .Ok(meta) => {
+            if meta.kind == .Symlink {
+                std.sys.Fs.remove(path) catch {
+                    std.sys.IoError { kind, .. } => fail FsError {
+                        message: "failed to remove symlink $path: ${kind.message()}"
+                    }
+                }
+                std.sys.Stdio.write_out("[INFO] removed symlink $path\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            } else {
+                std.sys.Stdio.write_out("[WARN] $path exists and is not a symlink; leaving it alone\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            }
+        },
+        .Err(e) => {
+            if e.kind != .NotFound {
+                fail FsError {
+                    message: "failed to inspect $path: ${e.kind.message()}"
+                }
+            }
+        },
+    }
+}
+
+pub fn remove_dir_if_exists(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { FsError } {
+    let r = try std.sys.Fs.lstat(path)
+    match r {
+        .Ok(meta) => {
+            if meta.kind == .Dir {
+                std.sys.Fs.remove_tree(path) catch {
+                    std.sys.IoError { kind, .. } => fail FsError {
+                        message: "failed to remove directory $path: ${kind.message()}"
+                    }
+                }
+                std.sys.Stdio.write_out("[INFO] removed directory $path\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            } else {
+                std.sys.Stdio.write_out("[WARN] $path exists and is not a directory; leaving it alone\n") catch {
+                    std.sys.IoError { .. } => {}
+                }
+            }
+        },
+        .Err(e) => {
+            if e.kind != .NotFound {
+                fail FsError {
+                    message: "failed to inspect $path: ${e.kind.message()}"
+                }
+            }
+        },
+    }
+}
