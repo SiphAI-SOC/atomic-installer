@@ -1,0 +1,9 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/siphai_atomic_installer_blood

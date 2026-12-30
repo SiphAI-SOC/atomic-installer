@@ -1,0 +1,5 @@
+Package {
+    name: "siphai_atomic_installer_blood"
+    version: "0.1.0"
+    entry: "siphai_atomic_installer_blood.main"
+}
