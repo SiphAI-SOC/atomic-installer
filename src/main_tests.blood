@@ -1,18 +1,22 @@
 namespace atomic_installer
 
 test "atomic summary default points to invoke atomic test" {
-    assert atomic_summary_line(false, false).contains("Invoke-AtomicTest")
+    let opts = SummaryOptions { skip_atomic: false, no_atomics_repo: false }
+    assert atomic_summary_line(opts).contains("Invoke-AtomicTest")
 }
 
 test "atomic summary no atomics repo offers recovery" {
-    let line = atomic_summary_line(false, true)
+    let opts = SummaryOptions { skip_atomic: false, no_atomics_repo: true }
+    let line = atomic_summary_line(opts)
     assert line.contains("without the atomics repository")
     assert line.contains("-getAtomics")
 }
 
 test "atomic summary skipped reports skip" {
-    assert atomic_summary_line(true, false).contains("--skip-atomic")
-    assert atomic_summary_line(true, true).contains("--skip-atomic")
+    let opts1 = SummaryOptions { skip_atomic: true, no_atomics_repo: false }
+    let opts2 = SummaryOptions { skip_atomic: true, no_atomics_repo: true }
+    assert atomic_summary_line(opts1).contains("--skip-atomic")
+    assert atomic_summary_line(opts2).contains("--skip-atomic")
 }
 
 test "completion script generates shell output" {

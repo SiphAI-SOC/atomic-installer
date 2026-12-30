@@ -34,9 +34,7 @@ pub fn ensure_dir(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { FsError
             message: "failed to create directory $path: ${kind.message()}"
         }
     }
-    std.sys.Stdio.write_out("[INFO] created directory $path\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("[INFO] created directory $path\n")
 }
 
 pub fn clear_dir_contents(path: str) needs { std.sys.Fs } fails { FsError } {
@@ -68,9 +66,7 @@ pub fn create_or_replace_symlink(target: str, link: str) needs { std.sys.Fs, std
                         message: "failed to remove existing symlink $link: ${kind.message()}"
                     }
                 }
-                std.sys.Stdio.write_out("[INFO] replaced existing symlink $link\n") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("[INFO] replaced existing symlink $link\n")
             } else {
                 fail FsError {
                     message: "$link already exists and is not a symlink; remove it manually before retrying"
@@ -90,9 +86,7 @@ pub fn create_or_replace_symlink(target: str, link: str) needs { std.sys.Fs, std
             message: "failed to create symlink $link -> $target: ${kind.message()}"
         }
     }
-    std.sys.Stdio.write_out("[INFO] created symlink $link -> $target\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("[INFO] created symlink $link -> $target\n")
 }
 
 pub fn remove_if_symlink(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { FsError } {
@@ -105,13 +99,9 @@ pub fn remove_if_symlink(path: str) needs { std.sys.Fs, std.sys.Stdio } fails { 
                         message: "failed to remove symlink $path: ${kind.message()}"
                     }
                 }
-                std.sys.Stdio.write_out("[INFO] removed symlink $path\n") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("[INFO] removed symlink $path\n")
             } else {
-                std.sys.Stdio.write_out("[WARN] $path exists and is not a symlink; leaving it alone\n") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("[WARN] $path exists and is not a symlink; leaving it alone\n")
             }
         },
         .Err(e) => {
@@ -134,13 +124,9 @@ pub fn remove_dir_if_exists(path: str) needs { std.sys.Fs, std.sys.Stdio } fails
                         message: "failed to remove directory $path: ${kind.message()}"
                     }
                 }
-                std.sys.Stdio.write_out("[INFO] removed directory $path\n") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("[INFO] removed directory $path\n")
             } else {
-                std.sys.Stdio.write_out("[WARN] $path exists and is not a directory; leaving it alone\n") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("[WARN] $path exists and is not a directory; leaving it alone\n")
             }
         },
         .Err(e) => {

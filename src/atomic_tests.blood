@@ -1,13 +1,16 @@
 namespace atomic_installer.atomic
 
 test "install command includes get atomics" {
-    assert install_command(true, false).ends_with(" -getAtomics")
+    let opts = AtomicOptions { get_atomics: true, get_prereqs: false }
+    assert install_command(opts).ends_with(" -getAtomics")
 }
 
 test "install command omits get atomics" {
-    assert !install_command(false, false).contains("-getAtomics")
+    let opts = AtomicOptions { get_atomics: false, get_prereqs: false }
+    assert !install_command(opts).contains("-getAtomics")
 }
 
 test "install command includes get prereqs" {
-    assert install_command(false, true).contains("-getPrereqs")
+    let opts = AtomicOptions { get_atomics: false, get_prereqs: true }
+    assert install_command(opts).contains("-getPrereqs")
 }

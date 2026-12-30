@@ -8,6 +8,19 @@ pub struct InstallSummary {
     pub no_atomics_repo: bool
 }
 
+@derive(Copy)
+pub struct SummaryOptions {
+    pub skip_atomic: bool
+    pub no_atomics_repo: bool
+}
+
+priv struct InstallPaths {
+    install_dir: str
+    bin_dir: str
+    pwsh_link: str
+    pwsh_binary: str
+}
+
 priv struct AppError {
     message: str
 }
@@ -17,15 +30,13 @@ priv struct UsageError {
 }
 
 priv fn println_out(s: str) needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("$s\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("$s\n")
 }
 
-pub fn atomic_summary_line(skip: bool, no_atomics_repo: bool) -> str {
-    if skip {
+pub fn atomic_summary_line(opts: SummaryOptions) -> str {
+    if opts.skip_atomic {
         "Atomic Red Team: skipped (--skip-atomic)"
-    } else if no_atomics_repo {
+    } else if opts.no_atomics_repo {
         "Atomic Red Team module installed without the atomics repository; run 'Invoke-AtomicRedTeam -getAtomics' from pwsh to download it later"
     } else {
         "Atomic Red Team: run 'Invoke-AtomicTest <technique-id>' from pwsh to use it"
@@ -145,15 +156,16 @@ priv fn temp_archive_path(filename: str) -> str needs { std.sys.Env, std.sys.Pro
 
 priv fn install_powershell(
     platform: atomic_installer.pattern.Platform,
-    install_dir: str,
-    bin_dir: str,
-    pwsh_link: str,
-    pwsh_binary: str,
+    paths: InstallPaths,
     force: bool,
     version: Option<str>,
     keep_archive: bool,
     retries: u32,
 ) needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, http.HostLookup, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { AppError } {
+    let install_dir = paths.install_dir
+    let bin_dir = paths.bin_dir
+    let pwsh_link = paths.pwsh_link
+    let pwsh_binary = paths.pwsh_binary
     println_out("[INFO] fetching the PowerShell release from GitHub")
     let release = atomic_installer.github.fetch_release(version) catch {
         atomic_installer.github.GithubError { message } => fail AppError { message }
@@ -217,9 +229,7 @@ priv fn install_powershell(
     if keep_archive {
         println_out("[INFO] kept archive at $tmp")
     } else {
-        std.sys.Fs.remove(tmp) catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Fs.remove(tmp)
     }
     result?
 
@@ -251,17 +261,13 @@ priv fn real_main() needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, 
     let args = match outcome {
         .Run { args } => args,
         .Help => {
-            std.sys.Stdio.write_out(atomic_installer.cli.usage()) catch {
-                std.sys.IoError { .. } => {}
-            }
+            let _ = try std.sys.Stdio.write_out(atomic_installer.cli.usage())
             return
         },
     }
 
     if args.completions is .Some(sh) {
-        std.sys.Stdio.write_out(completion_script(sh)) catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Stdio.write_out(completion_script(sh))
         return
     }
 
@@ -337,12 +343,15 @@ priv fn real_main() needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, 
     if !force && pwsh_works(pwsh_link)? {
         println_out("[INFO] pwsh is already installed and working; skipping the PowerShell install")
     } else {
+        let paths = InstallPaths {
+            install_dir: install_dir.clone(),
+            bin_dir: bin_dir.clone(),
+            pwsh_link: pwsh_link.clone(),
+            pwsh_binary: pwsh_binary.clone(),
+        }
         install_powershell(
             platform,
-            install_dir,
-            bin_dir,
-            pwsh_link,
-            pwsh_binary,
+            paths,
             force,
             args.version,
             args.keep_archive,
@@ -353,7 +362,11 @@ priv fn real_main() needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, 
     if args.skip_atomic {
         println_out("[INFO] --skip-atomic given; not installing Atomic Red Team")
     } else {
-        atomic_installer.atomic.run_atomic_install(pwsh_link, !args.no_atomics_repo, args.get_prereqs) catch {
+        let atomic_opts = atomic_installer.atomic.AtomicOptions {
+            get_atomics: !args.no_atomics_repo,
+            get_prereqs: args.get_prereqs,
+        }
+        atomic_installer.atomic.run_atomic_install(pwsh_link, atomic_opts) catch {
             atomic_installer.atomic.AtomicError { message } => fail AppError { message },
             atomic_installer.atomic.AtomicExit { code } => fail atomic_installer.atomic.AtomicExit { code },
         }
@@ -363,7 +376,11 @@ priv fn real_main() needs { http.Tls, std.sys.Net, std.sys.Poll, std.sys.Clock, 
     println_out("=== summary ===")
     println_out("[INFO] PowerShell binary: $pwsh_binary")
     println_out("[INFO] pwsh link: $pwsh_link")
-    println_out("[INFO] ${atomic_summary_line(args.skip_atomic, args.no_atomics_repo)}")
+    let summary_opts = SummaryOptions {
+        skip_atomic: args.skip_atomic,
+        no_atomics_repo: args.no_atomics_repo,
+    }
+    println_out("[INFO] ${atomic_summary_line(summary_opts)}")
     if args.json {
         let summary = InstallSummary {
             pwsh_binary,
@@ -384,9 +401,7 @@ pub fn main() -> u8 {
                     UsageError { message } => {
                         std.sys.Stdio.eprintln("[ERROR] $message")
                         std.sys.Stdio.eprintln("")
-                        std.sys.Stdio.write_out(atomic_installer.cli.usage()) catch {
-                            std.sys.IoError { .. } => {}
-                        }
+                        let _ = try std.sys.Stdio.write_out(atomic_installer.cli.usage())
                         code = 2
                     },
                     atomic_installer.atomic.AtomicExit { code: c } => {

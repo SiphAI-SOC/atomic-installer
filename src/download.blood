@@ -20,9 +20,7 @@ pub fn download_to_file(
     let max_attempts = retries.to_u64() + 1
     while attempt < max_attempts {
         if attempt > 0 {
-            std.sys.Stdio.write_out("[WARN] retrying $label (attempt ${attempt + 1})\n") catch {
-                std.sys.IoError { .. } => {}
-            }
+            let _ = try std.sys.Stdio.write_out("[WARN] retrying $label (attempt ${attempt + 1})\n")
         }
         let r = try download_to_file_once(url, dest, label)
         match r {
@@ -41,7 +39,7 @@ priv fn open_following_redirects(
     let url = initial_url.clone()
     let hops: u64 = 0
     while hops <= MAX_REDIRECTS {
-        let req = http.ClientRequest.get(url.clone())
+        let req = http.ClientRequest.get(url)
             .with_header("User-Agent", atomic_installer.github.user_agent())
             .with_max_response_bytes(MAX_DOWNLOAD_BYTES) catch {
             _ => fail DownloadError { message: "failed to construct HTTP headers for $url" }
@@ -113,25 +111,19 @@ priv fn download_to_file_once(
             let pct = (downloaded * 100) / denom
             if pct != last_pct {
                 last_pct = pct
-                std.sys.Stdio.write_out("\r[INFO] $label: $downloaded / $tot bytes ($pct%)") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("\r[INFO] $label: $downloaded / $tot bytes ($pct%)")
             }
         }
     }
     if total.is_some() {
-        std.sys.Stdio.write_out("\n") catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Stdio.write_out("\n")
     }
     std.sys.Fs.write(dest, out) catch {
         std.sys.IoError { kind, .. } => fail DownloadError {
             message: "failed to write $dest: ${kind.message()}"
         }
     }
-    std.sys.Stdio.write_out("[INFO] downloaded $label to $dest\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("[INFO] downloaded $label to $dest\n")
 }
 
 /// Downloads a URL into memory and returns the raw bytes.
@@ -145,9 +137,7 @@ pub fn download_bytes(
     let max_attempts = retries.to_u64() + 1
     while attempt < max_attempts {
         if attempt > 0 {
-            std.sys.Stdio.write_out("[WARN] retrying $label (attempt ${attempt + 1})\n") catch {
-                std.sys.IoError { .. } => {}
-            }
+            let _ = try std.sys.Stdio.write_out("[WARN] retrying $label (attempt ${attempt + 1})\n")
         }
         let r = try download_bytes_once(url, label)
         match r {
@@ -304,15 +294,15 @@ pub fn extract_tar_gz(archive: str, dest: str) needs { std.sys.Fs } fails { Down
                         if parent is .Ok(p) {
                             if !p.is_empty() {
                                 std.sys.Fs.make_dir_all(p) catch {
-                                    std.sys.IoError { .. } => {}
+                                    std.sys.IoError { kind, .. } => fail DownloadError {
+                                        message: "failed to create directory $p: ${kind.message()}"
+                                    }
                                 }
                             }
                         }
                         let existing = try std.sys.Fs.lstat(out_path)
                         if existing.is_ok() {
-                            std.sys.Fs.remove(out_path) catch {
-                                std.sys.IoError { .. } => {}
-                            }
+                            let _ = try std.sys.Fs.remove(out_path)
                         }
                         std.sys.Fs.symlink(header.link, out_path) catch {
                             std.sys.IoError { kind, .. } => fail DownloadError {
@@ -340,7 +330,9 @@ pub fn extract_tar_gz(archive: str, dest: str) needs { std.sys.Fs } fails { Down
                     if parent is .Ok(p) {
                         if !p.is_empty() {
                             std.sys.Fs.make_dir_all(p) catch {
-                                std.sys.IoError { .. } => {}
+                                std.sys.IoError { kind, .. } => fail DownloadError {
+                                    message: "failed to create directory $p: ${kind.message()}"
+                                }
                             }
                         }
                     }
@@ -354,9 +346,7 @@ pub fn extract_tar_gz(archive: str, dest: str) needs { std.sys.Fs } fails { Down
                         let fd_res = try std.sys.Fs.open(out_path, .ReadWrite)
                         match move fd_res {
                             .Ok(fd) => {
-                                std.sys.set_file_mode(fd, cur_mode & 0o777) catch {
-                                    std.sys.IoError { .. } => {}
-                                }
+                                let _ = try std.sys.set_file_mode(fd, cur_mode & 0o777)
                                 std.sys.Fs.close_quiet(move fd)
                             },
                             .Err(_) => {},

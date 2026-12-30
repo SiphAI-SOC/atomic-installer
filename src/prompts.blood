@@ -30,6 +30,7 @@ pub enum KeyInput {
     Other,
 }
 
+@derive(Copy)
 pub struct MenuState {
     pub cursor: u64
     pub len: u64
@@ -191,9 +192,7 @@ priv fn arrow_menu(
         fail PromptError { message: "failed to enter raw mode" }
     }
     defer {
-        std.sys.Tty.restore(fd, orig_mode) catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Tty.restore(fd, orig_mode)
         let _ = std.os.into_raw(move fd)
     }
 
@@ -254,14 +253,10 @@ priv fn numbered_menu(
     options: Vec<MenuOption>,
     state: MenuState,
 ) -> u64 needs { std.sys.Stdio } fails { PromptError } {
-    std.sys.Stdio.write_out("$question\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("$question\n")
     for i in 0..options.len() {
         let opt = options[i]
-        std.sys.Stdio.write_out("  ${i + 1}: ${opt.label} (${opt.desc})\n") catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Stdio.write_out("  ${i + 1}: ${opt.label} (${opt.desc})\n")
     }
     while true {
         let input = read_line("Enter choice [1-${options.len()}, default ${state.cursor + 1}]: ")?
@@ -292,18 +287,14 @@ priv fn select(
     } else {
         numbered_menu(question, options, state)?
     }
-    std.sys.Stdio.write_out("[INFO] selected: ${options[idx].label}\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("[INFO] selected: ${options[idx].label}\n")
     idx
 }
 
 priv fn prompt_os() -> atomic_installer.pattern.Os needs { std.sys.Stdio, std.sys.Tty } fails { PromptError } {
     let detected = atomic_installer.pattern.Os.detect()
     if detected is .Some(os) {
-        std.sys.Stdio.write_out("[INFO] detected host OS: ${os.label()}\n") catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Stdio.write_out("[INFO] detected host OS: ${os.label()}\n")
     }
     let default: Option<u64> = match detected {
         .Some(.Macos) => .Some(0),
@@ -321,9 +312,7 @@ priv fn prompt_os() -> atomic_installer.pattern.Os needs { std.sys.Stdio, std.sy
 priv fn prompt_arch() -> atomic_installer.pattern.Arch needs { std.sys.Env, std.sys.Stdio, std.sys.Tty } fails { PromptError } {
     let detected = atomic_installer.pattern.Arch.detect()
     if detected is .Some(arch) {
-        std.sys.Stdio.write_out("[INFO] detected host architecture: ${arch.label()}\n") catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Stdio.write_out("[INFO] detected host architecture: ${arch.label()}\n")
     }
     let default: Option<u64> = match detected {
         .Some(.Arm) => .Some(0),
@@ -345,14 +334,10 @@ priv fn prompt_bit(
     let bits = atomic_installer.pattern.Platform.available_bits(os, arch)
     if bits.len() == 1 {
         let bit = bits[0]
-        std.sys.Stdio.write_out("[INFO] only ${bit.label()} is available for ${os.label()} ${arch.label()}; using it\n") catch {
-            std.sys.IoError { .. } => {}
-        }
+        let _ = try std.sys.Stdio.write_out("[INFO] only ${bit.label()} is available for ${os.label()} ${arch.label()}; using it\n")
         return bit
     }
-    std.sys.Stdio.write_out("[INFO] detected host bitness: 64-bit\n") catch {
-        std.sys.IoError { .. } => {}
-    }
+    let _ = try std.sys.Stdio.write_out("[INFO] detected host bitness: 64-bit\n")
     let options: Vec<MenuOption> = [
         MenuOption { label: "64-bit", desc: "Recommended" },
         MenuOption { label: "32-bit", desc: "Legacy or limited hardware only" },
@@ -371,9 +356,7 @@ pub fn resolve_platform(
             if auto {
                 match atomic_installer.pattern.Os.detect() {
                     .Some(o) => {
-                        std.sys.Stdio.write_out("[INFO] auto: using detected host OS: ${o.label()}\n") catch {
-                            std.sys.IoError { .. } => {}
-                        }
+                        let _ = try std.sys.Stdio.write_out("[INFO] auto: using detected host OS: ${o.label()}\n")
                         o
                     },
                     .None => prompt_os()?,
@@ -389,9 +372,7 @@ pub fn resolve_platform(
             if auto {
                 match atomic_installer.pattern.Arch.detect() {
                     .Some(a) => {
-                        std.sys.Stdio.write_out("[INFO] auto: using detected host architecture: ${a.label()}\n") catch {
-                            std.sys.IoError { .. } => {}
-                        }
+                        let _ = try std.sys.Stdio.write_out("[INFO] auto: using detected host architecture: ${a.label()}\n")
                         a
                     },
                     .None => prompt_arch()?,
@@ -406,9 +387,7 @@ pub fn resolve_platform(
         .None => {
             if auto {
                 let b = atomic_installer.pattern.Platform.auto_bit(os, arch)
-                std.sys.Stdio.write_out("[INFO] auto: using detected host bitness: ${b.label()}\n") catch {
-                    std.sys.IoError { .. } => {}
-                }
+                let _ = try std.sys.Stdio.write_out("[INFO] auto: using detected host bitness: ${b.label()}\n")
                 b
             } else {
                 prompt_bit(os, arch)?
