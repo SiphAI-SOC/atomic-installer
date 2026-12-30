@@ -25,7 +25,22 @@ Nothing is installed into system directories and no package manager is used.
 
 ## Installation
 
-### Prebuilt Release Binary (Recommended)
+### Homebrew (Recommended)
+
+Supported on macOS (Apple Silicon) and Linux (`x86_64`, `arm64`):
+
+```sh
+brew tap siphai-soc/tap
+brew install siphai-soc/tap/atomic-installer
+```
+
+Upgrade to the latest release:
+
+```sh
+brew update && brew upgrade atomic-installer
+```
+
+### Prebuilt Release Binary
 
 Download the archive for your platform and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/SiphAI-SOC/atomic-installer/releases), verify the checksum, and install to `~/.local/bin`:
 

@@ -186,3 +186,25 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --title "atomic-installer $TAG" \
             --generate-notes
+
+  notify-homebrew:
+    name: Trigger Homebrew tap update
+    needs: [quality-gate, release]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Dispatch bump-formula event to SiphAI-SOC/homebrew-tap
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ needs.quality-gate.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${TAP_TOKEN}" ]; then
+            echo "::warning::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update."
+            exit 0
+          fi
+          curl -fsSL \
+            -X POST \
+            -H "Accept: application/vnd.github+json" \
+            -H "Authorization: Bearer ${TAP_TOKEN}" \
+            https://api.github.com/repos/SiphAI-SOC/homebrew-tap/dispatches \
+            -d "{\"event_type\":\"bump-formula\",\"client_payload\":{\"formula\":\"atomic-installer\",\"version\":\"${VERSION}\"}}"
