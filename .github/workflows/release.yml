@@ -74,6 +74,9 @@ jobs:
       - name: Type and effect check
         run: blood check
 
+      - name: Lint
+        run: blood lint
+
       - name: Run offline unit tests
         run: blood test
 
