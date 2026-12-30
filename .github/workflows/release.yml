@@ -12,27 +12,34 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   BLOOD_VERSION: "0.0.28"
 
 jobs:
   quality-gate:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
     outputs:
       tag: ${{ steps.meta.outputs.tag }}
       version: ${{ steps.meta.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve release tag and verify package.blood version
         id: meta
+        env:
+          INPUT_TAG: ${{ github.event.inputs.tag }}
         run: |
           set -eu
           PKG_VER=$(grep -m1 'version:' package.blood | sed -E 's/.*"([^"]+)".*/\1/')
-          if [ -n "${{ github.event.inputs.tag }}" ]; then
-            TAG="${{ github.event.inputs.tag }}"
+          if [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
           elif [ "${GITHUB_REF_TYPE}" = "tag" ]; then
             TAG="${GITHUB_REF_NAME}"
           else
@@ -83,6 +90,7 @@ jobs:
   build:
     needs: quality-gate
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -91,7 +99,7 @@ jobs:
             blood_host: macos-arm64
             target: aarch64-apple-darwin
             blood_cpu: ""
-          - os: ubuntu-latest
+          - os: ubuntu-24.04
             blood_host: linux-x86_64
             target: x86_64-unknown-linux-gnu
             blood_cpu: ""
@@ -101,7 +109,7 @@ jobs:
             blood_cpu: generic
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Install Clang (Linux)
         if: runner.os == 'Linux'
@@ -145,24 +153,31 @@ jobs:
           fi
           blood build -o dist/atomic-installer
           chmod 0755 dist/atomic-installer
+          ./dist/atomic-installer --help | head -n 1
 
       - name: Package tarball
+        env:
+          TAG: ${{ needs.quality-gate.outputs.tag }}
+          TARGET: ${{ matrix.target }}
         run: |
           set -eu
-          TARBALL="atomic-installer-${{ needs.quality-gate.outputs.tag }}-${{ matrix.target }}.tar.gz"
+          TARBALL="atomic-installer-${TAG}-${TARGET}.tar.gz"
           tar -C dist -czf "$TARBALL" atomic-installer
           echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: atomic-installer-${{ matrix.target }}
           path: ${{ env.TARBALL }}
 
   release:
     needs: [quality-gate, build]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
           merge-multiple: true
@@ -175,22 +190,20 @@ jobs:
           cat SHA256SUMS.txt
 
       - name: Publish GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ needs.quality-gate.outputs.tag }}
-        run: |
-          set -eu
-          gh release create "$TAG" \
-            artifacts/*.tar.gz \
-            artifacts/SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" \
-            --title "atomic-installer $TAG" \
-            --generate-notes
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ needs.quality-gate.outputs.tag }}
+          name: atomic-installer ${{ needs.quality-gate.outputs.tag }}
+          generate_release_notes: true
+          files: |
+            artifacts/*.tar.gz
+            artifacts/SHA256SUMS.txt
 
   notify-homebrew:
     name: Trigger Homebrew tap update
     needs: [quality-gate, release]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - name: Dispatch bump-formula event to SiphAI-SOC/homebrew-tap
         env:
@@ -202,9 +215,10 @@ jobs:
             echo "::warning::HOMEBREW_TAP_TOKEN is not configured; skipping Homebrew tap update."
             exit 0
           fi
+          PAYLOAD="$(jq -n --arg formula "atomic-installer" --arg version "${VERSION}" '{event_type:"bump-formula",client_payload:{formula:$formula,version:$version}}')"
           curl -fsSL \
             -X POST \
             -H "Accept: application/vnd.github+json" \
             -H "Authorization: Bearer ${TAP_TOKEN}" \
             https://api.github.com/repos/SiphAI-SOC/homebrew-tap/dispatches \
-            -d "{\"event_type\":\"bump-formula\",\"client_payload\":{\"formula\":\"atomic-installer\",\"version\":\"${VERSION}\"}}"
+            -d "${PAYLOAD}"
