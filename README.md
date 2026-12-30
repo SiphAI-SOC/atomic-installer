@@ -92,7 +92,8 @@ atomic-installer [OPTIONS]
 | `--keep-archive` | | Keep the downloaded `.tar.gz` after extraction |
 | `--check` | | Verify the existing `pwsh` installation (no network) |
 | `--retries` | `<n>` | Retry count for network downloads (default `0`) |
-| `--prefix` | `<dir>` | Install root (default `~/.local`) |
+| `--prefix` | `<dir>` | Install root (default `~/.local`; overrides `HOME`) |
+| `--tmp-dir` | `<dir>` | Temp directory for archive downloads (overrides `TMPDIR`; default `/tmp`) |
 | `--get-prereqs` | | Pass `-getPrereqs` to `Install-AtomicRedTeam` |
 | `--upgrade` | | Reinstall if installed `pwsh` version differs from latest |
 | `--json` | | Print machine-readable JSON summary |
